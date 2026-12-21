@@ -110,7 +110,7 @@ function buildOverviewDashboard(periodDays = 30) {
   }
 
   const volStr = totalVolConv >= 10000
-    ? `${formatNum(totalVolConv / 1000, 1)} ${t("progress.tonUnit")}`
+    ? `${formatNum(totalVolKg / 1000, 1)} ${t("progress.tonUnit")}`
     : (totalVolConv > 0 ? `${formatNum(totalVolConv, 0)} ${u}` : "—");
 
   let workoutsSub = "—";

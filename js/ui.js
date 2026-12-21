@@ -524,3 +524,13 @@ export function enableDragSort(list, onReorder) {
     window.addEventListener("pointercancel", end);
   });
 }
+
+window.addEventListener("fitness-storage", e => {
+  document.getElementById("storage-warning")?.remove();
+  if (!e.detail) return;
+  document.body.append(h("div", {
+    id: "storage-warning", role: "alert",
+    style: "position:fixed;bottom:0;left:0;right:0;z-index:10000;background:#8b2020;color:white;padding:10px 16px;text-align:center;pointer-events:none"
+  }, isEn() ? "Local storage unavailable. Keep this tab open until sync completes."
+    : "Ошибка записи на устройстве. Не закрывайте вкладку до завершения синхронизации."));
+});

@@ -58,8 +58,7 @@ export function entryTopWeight(entry, bodyweightKg = 0) {
   let best = null;
   for (const s of entry.sets || []) {
     if (!isCounted(s)) continue;
-    const w = toKg(num(s.weight) ?? 0, entry.unit);
-    const eff = w > 0 ? w : effectiveWeightKg(s, entry, bodyweightKg);
+    const eff = toKg(num(s.weight) ?? 0, entry.unit); // Для собственного веса рекорд отягощения и полный 1ПМ считаются отдельно.
     if (best === null || eff > best) best = eff;
   }
   return best;
@@ -208,4 +207,20 @@ export function formatNum(n, digits = 1) {
   if (n === null || n === undefined || !isFinite(n)) return "—";
   const s = String(Math.round(n * Math.pow(10, digits)) / Math.pow(10, digits));
   return isEn() ? s : s.replace(".", ",");
+}
+
+export function elapsedSec(session, now = Date.now()) {
+  if (session?.startedAt == null) return 0;
+  const end = session.pausedAt ?? now;
+  return Math.max(0, (end - session.startedAt - (Number(session.pausedTotalMs) || 0)) / 1000);
+}
+
+export function trackedSets(entry) {
+  const sets = entry.sets || [];
+  return entry.skipped ? sets.filter(s => s.done) : sets;
+}
+
+export function convertWeight(weight, from, to) {
+  if (weight == null || !from || from === to) return weight;
+  return Math.round(fromKg(toKg(weight, from), to) * 100) / 100;
 }

@@ -1,0 +1,10 @@
+{
+  "devDependencies": {
+    "jsdom": "^26.1.0",
+    "playwright-core": "^1.66.1"
+  },
+  "scripts": {
+    "test": "node --test tests/*.mjs",
+    "test:browser": "node tests/browser.test.js"
+  }
+}

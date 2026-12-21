@@ -1,3 +1,4 @@
+import { elapsedSec as sessionSeconds, trackedSets } from "./metrics.js";
 // Главный модуль для отдельной десктоп-страницы desktop.html
 import {
   init, subscribe, state, activateUserSession, clearSession,
@@ -117,7 +118,7 @@ function updateLiveStrip() {
 
   const p = getProgram(session.programId);
   const progName = p?.name || session.programName || (isEn() ? "Workout" : "Тренировка");
-  const elapsedSec = Math.max(0, Math.floor((Date.now() - (session.startedAt || Date.now())) / 1000));
+  const elapsedSec = Math.floor(sessionSeconds(session));
   const mm = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
   const ss = String(elapsedSec % 60).padStart(2, "0");
   const timeStr = `${mm}:${ss}`;
@@ -125,7 +126,7 @@ function updateLiveStrip() {
   let doneSets = 0;
   let totalSets = 0;
   (session.entries || []).forEach(e => {
-    (e.sets || []).forEach(s => {
+    trackedSets(e).forEach(s => {
       totalSets++;
       if (s.done) doneSets++;
     });

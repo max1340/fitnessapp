@@ -413,7 +413,7 @@ async function boot() {
   });
   window.addEventListener("hashchange", () => route());
   window.addEventListener("online", paintSync); window.addEventListener("offline", paintSync);
-  if (typeof onQueueChange === "function") onQueueChange(() => paintSync());
+  if (typeof onQueueChange === "function") onQueueChange(() => { paintSync(); if (isDesktop()) updateRailSyncStatus(); });
 
   let first = true;
   let prevIface = getInterfaceMode();

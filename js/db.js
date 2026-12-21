@@ -31,6 +31,14 @@ export const lsPrefix = (uid = currentUserId) => `fitness:${uid}:`;
 const cacheKey = name => `${lsPrefix()}cache:${name}`;
 const queueKey = () => `${lsPrefix()}queue`;
 
+// Keep failed writes available for retry within the current tab, scoped by account.
+const volatileQueues = new Map();
+const failedCaches = new Set();
+export function storageWarning() {
+  return !!currentUserId && (volatileQueues.has(currentUserId) ||
+    [...failedCaches].some(key => key.startsWith(lsPrefix())));
+}
+
 export let persistence = "persistent";
 try {
   const testKey = "__fitness_test__";
@@ -52,6 +60,8 @@ export function lsSetUser(uid, name, value) {
 
 /** Удаление всех локальных данных пользователя (при удалении аккаунта). */
 export function clearLocalUserData(uid) {
+  volatileQueues.delete(uid);
+  for (const key of failedCaches) if (key.startsWith(lsPrefix(uid))) failedCaches.delete(key);
   if (persistence !== "persistent" || !isValidUid(uid)) return;
   try {
     const p = lsPrefix(uid);
@@ -80,11 +90,18 @@ function readCache(name) {
 
 function writeCache(name, map) {
   if (persistence !== "persistent" || !currentUserId) return;
-  try { localStorage.setItem(cacheKey(name), JSON.stringify(map || {})); }
-  catch (e) { console.warn("Ошибка записи локального кэша:", e); }
+  const key = cacheKey(name);
+  try {
+    localStorage.setItem(key, JSON.stringify(map || {}));
+    if (failedCaches.delete(key)) notifyQueueChange();
+  } catch {
+    failedCaches.add(key);
+    notifyQueueChange();
+  }
 }
 
 function readQueue() {
+  if (volatileQueues.has(currentUserId)) return { ...volatileQueues.get(currentUserId) };
   if (persistence !== "persistent" || !currentUserId) return {};
   try { return JSON.parse(localStorage.getItem(queueKey()) || "{}"); }
   catch { return {}; }
@@ -104,12 +121,15 @@ function notifyQueueChange() {
 }
 
 function writeQueue(q) {
-  if (persistence !== "persistent" || !currentUserId) return;
+  if (!currentUserId) return;
   try {
-    localStorage.setItem(queueKey(), JSON.stringify(q || {}));
-    notifyQueueChange();
+    if (persistence === "memory") throw new Error("Storage unavailable");
+    localStorage.setItem(queueKey(), JSON.stringify(q));
+    volatileQueues.delete(currentUserId);
+  } catch {
+    volatileQueues.set(currentUserId, q);
   }
-  catch (e) { console.warn("Ошибка записи очереди синхронизации:", e); }
+  notifyQueueChange();
 }
 
 function applyQueueToMap(name, baseMap) {
@@ -182,7 +202,7 @@ export function watchSharedExercises(cb) {
 /** Подписка на коллекцию в Realtime Database с мгновенной отдачей локального кэша. */
 export function watchCollection(name, cb, onError) {
   const cached = readCache(name);
-  if (cached) {
+  if (cached || hasPendingFor(name)) {
     const merged = applyQueueToMap(name, cached);
     cb(Object.values(merged).map(d => ({ ...d })), true, hasPendingFor(name));
   }
@@ -287,9 +307,8 @@ export async function waitForSync(timeoutMs = 8000) {
 export function deleteUserBranch() {
   const uid = currentUserId;
   if (!uid || auth.currentUser?.uid !== uid) return Promise.reject(new Error("No authenticated user"));
-  const op = remove(ref(db, `${ROOT_COLLECTION}/users/${uid}`));
-  const timeout = new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error("timeout"), { code: "auth/network-request-failed" })), 12000));
-  return Promise.race([op, timeout]);
+  // A local timeout cannot cancel a queued Firebase deletion. Wait for acknowledgement.
+  return remove(ref(db, `${ROOT_COLLECTION}/users/${uid}`));
 }
 
 if (typeof window !== "undefined") {
@@ -299,6 +318,6 @@ if (typeof window !== "undefined") {
   });
   window.addEventListener("offline", () => notifyQueueChange());
   window.addEventListener("storage", e => {
-    if (e.key && e.key.includes("offlineQueue")) notifyQueueChange();
+    if (e.key && e.key === queueKey()) notifyQueueChange();
   });
 }

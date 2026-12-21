@@ -2,21 +2,29 @@
 // Токены, плотности, компоненты и раскладки 1:1 по референс-концепту
 import {
   state, saveProgram, deleteProgram, saveExercise, getExercise, getProgram,
-  deleteSession,
+  deleteSession, saveSession,
   activeSession, updateSettings, logBodyweight, deleteAccount, logoutProfile, uid,
   COMMON_LIBRARY_EXERCISES
 } from "../store.js";
 import { h, clear, icon, toast, showUndoSnackbar, sheet, confirmDialog, fmtRest, haptic } from "../ui.js";
-import { entryVolume, entryE1rm, epley, toKg, fromKg, effectiveWeightKg, sessionStats } from "../metrics.js";
+import { isCounted, MAX_E1RM_REPS, convertWeight, entryVolume, entryE1rm, epley, effectiveWeightKg, sessionStats } from "../metrics.js";
 import { t, getLang, isEn, MONTHS, tMuscle } from "../i18n.js";
 import { sharedState } from "../shell.js";
-import { PROGRAM_TEMPLATES } from "./programs.js";
+import { ensureExerciseInStore, PROGRAM_TEMPLATES } from "./programs.js";
 import { pickExercise, openExerciseForm } from "./exercises.js";
 import { applyTheme } from "./settings.js";
 
 /* ==========================================================================
    1. ПРОГРАММЫ (КОНСТРУКТОР) — MASTER-DETAIL
    ========================================================================== */
+
+async function confirmAction(message, action) {
+  if (await confirmDialog(message, { danger: true })) await action();
+}
+
+function addedKg(set, entry) {
+  return convertWeight(set.weight ?? 0, entry.unit, "kg");
+}
 
 export function renderDesktopPrograms() {
   const container = h("section", { class: "view on", id: "v-programs" });
@@ -64,8 +72,8 @@ export function renderDesktopPrograms() {
         editingProgram.items = editingProgram.items || [];
         editingProgram.items.forEach(it => { if (!it._key) it._key = uid(); });
         isDirty = false;
-      } else if (activePrograms.length > 0) {
-        editingProgram = JSON.parse(JSON.stringify(activePrograms[0]));
+      } else if (state.programs.some(p => !p.archived)) {
+        editingProgram = structuredClone(state.programs.find(p => !p.archived));
         editingProgram.items = editingProgram.items || [];
         editingProgram.items.forEach(it => { if (!it._key) it._key = uid(); });
         sharedState.selectedProgramId = editingProgram.id;
@@ -186,14 +194,14 @@ export function renderDesktopPrograms() {
       class: "icBtn danger",
       title: isEn() ? "Delete program" : "Удалить программу",
       onclick: () => {
-        confirmDialog(
+        confirmAction(
           isEn() ? `Delete program "${p.name}"?` : `Удалить программу «${p.name}»?`,
           () => {
             deleteProgram(p.id);
             toast(t("programs.deletedToast") || "Программа удалена");
             sharedState.selectedProgramId = null;
-            renderMasterList();
             loadProgramForEdit(null);
+            renderMasterList();
           }
         );
       }
@@ -646,12 +654,13 @@ function buildTemplatesPanel(program, onApplyTemplate) {
       if (!chosen) return;
       const tplName = isEn() ? chosen.nameEn : chosen.nameRu;
 
-      confirmDialog(
+      confirmAction(
         isEn()
           ? `Apply template "${tplName}"? Current exercises will be replaced.`
           : `Применить шаблон «${tplName}»? Состав упражнений будет заменён.`,
         () => {
           const prevItems = JSON.parse(JSON.stringify(program.items || []));
+          chosen.items.forEach(ensureExerciseInStore);
           const newItems = chosen.items.map(it => ({
             exerciseId: it.exerciseId,
             name: isEn() ? it.nameEn : it.name,
@@ -733,10 +742,10 @@ export function renderDesktopProgress() {
     totalDurationMin += (s.durationMin || Math.round((s.finishedAt - s.startedAt) / 60000) || 45);
     (s.entries || []).forEach(e => {
       (e.sets || []).forEach(st => {
-        if (st.done) {
+        if (isCounted(st)) {
           totalWorkingSets++;
           totalReps += (st.reps || 0);
-          totalTonnage += (toKg(st.weight || 0, e.unit) * (st.reps || 0));
+          totalTonnage += (effectiveWeightKg(st, e, s.bodyweightKg) * st.reps);
         }
       });
     });
@@ -762,9 +771,9 @@ export function renderDesktopProgress() {
       weeklyWorkouts[idx]++;
       (s.entries || []).forEach(e => {
         (e.sets || []).forEach(st => {
-          if (st.done) {
+          if (isCounted(st)) {
             weeklySets[idx]++;
-            weeklyTonnage[idx] += (st.weight || 0) * (st.reps || 0);
+            weeklyTonnage[idx] += effectiveWeightKg(st, e, s.bodyweightKg) * st.reps;
           }
         });
       });
@@ -980,14 +989,7 @@ export function renderDesktopHistory() {
   }
 
   // Суммарный объём
-  let totalTonnage = 0;
-  doneSessions.forEach(s => {
-    (s.entries || []).forEach(e => {
-      (e.sets || []).forEach(st => {
-        if (st.done) totalTonnage += toKg(st.weight || 0, e.unit) * (st.reps || 0);
-      });
-    });
-  });
+  const totalTonnage = doneSessions.reduce((sum, s) => sum + sessionStats(s).volume, 0);
 
   // Topbar
   const title = h("h1", {}, t("nav.history") || "История");
@@ -1069,12 +1071,7 @@ export function renderDesktopHistory() {
         ? `${exCount} ${exCount === 1 ? "exercise" : "exercises"}`
         : `${exCount} ${pluralize(exCount, "упражнение", "упражнения", "упражнений")}`;
 
-      let sessionVol = 0;
-      (s.entries || []).forEach(e => {
-        (e.sets || []).forEach(st => {
-          if (st.done) sessionVol += toKg(st.weight || 0, e.unit) * (st.reps || 0);
-        });
-      });
+      const sessionVol = sessionStats(s).volume;
       const durMin = s.durationMin || Math.round((s.finishedAt - s.startedAt) / 60000) || 45;
 
       const row = h("button", {
@@ -1104,6 +1101,12 @@ export function renderDesktopHistory() {
 
   // Правая колонка: Деталь тренировки
   function renderDetail(session) {
+    const requestDelete = () => confirmAction(t("history.deleteWorkoutConfirm"), () => {
+      deleteSession(session.id);
+      sharedState.selectedHistoryId = null;
+      toast(isEn() ? "Workout deleted" : "Тренировка удалена");
+      container.replaceWith(renderDesktopHistory());
+    });
     clear(rightCard);
     if (!session) {
       rightCard.append(h("div", { class: "sub" }, isEn() ? "Select a workout to view details" : "Выберите тренировку для просмотра деталей"));
@@ -1144,30 +1147,13 @@ export function renderDesktopHistory() {
         type: "button",
         class: "icBtn danger",
         title: isEn() ? "Delete workout" : "Удалить тренировку",
-        onclick: () => {
-          confirmDialog(
-            isEn() ? "Delete this workout log?" : "Удалить эту запись тренировки?",
-            () => {
-              deleteSession(session.id);
-              toast(isEn() ? "Workout deleted" : "Тренировка удалена");
-              sharedState.selectedHistoryId = null;
-              container.replaceWith(renderDesktopHistory());
-            }
-          );
-        }
+        onclick: requestDelete
       }, icon("trash", 16))
     );
 
     // miniKpi 4 tiles
-    let sVol = 0, sSets = 0;
-    (session.entries || []).forEach(e => {
-      (e.sets || []).forEach(st => {
-        if (st.done) {
-          sSets++;
-          sVol += toKg(st.weight || 0, e.unit) * (st.reps || 0);
-        }
-      });
-    });
+    const sVol = sessionStats(session).volume;
+    const sSets = (session.entries || []).reduce((n, e) => n + (e.sets || []).filter(isCounted).length, 0);
     const durMin = session.durationMin || Math.round((session.finishedAt - session.startedAt) / 60000) || 45;
     const durStr = durMin >= 60 ? `${Math.floor(durMin / 60)} ч ${durMin % 60} мин` : `${durMin} мин`;
 
@@ -1185,8 +1171,8 @@ export function renderDesktopHistory() {
       const ex = getExercise(entry.exerciseId) || { name: entry.name || "Упражнение", muscleGroup: entry.muscleGroup || "" };
       let bestW = 0, bestR = 0;
       (entry.sets || []).forEach(st => {
-        if (st.done && (st.weight || 0) > bestW) {
-          bestW = st.weight || 0;
+        if (isCounted(st) && addedKg(st, entry) > bestW) {
+          bestW = addedKg(st, entry);
           bestR = st.reps || 0;
         }
       });
@@ -1202,7 +1188,7 @@ export function renderDesktopHistory() {
         if (!st.done) return;
         const setTxt = h("div", { class: "setTxt" },
           h("span", {}, String(sIdx + 1)),
-          h("span", {}, `${st.weight || 0} кг`),
+          h("span", {}, `${addedKg(st, entry)} кг`),
           h("span", {}, String(st.reps || 0)),
           h("span", { class: "ok" }, "✓")
         );
@@ -1223,20 +1209,7 @@ export function renderDesktopHistory() {
       type: "button",
       class: "btn danger",
       style: "margin-top:20px;font-size:13px;padding:8px 14px",
-      onclick: () => {
-        confirmDialog(
-          t("history.deleteWorkoutConfirm") || "Удалить эту тренировку из истории?",
-          () => {
-            const idx = (state.sessions || []).findIndex(x => x.id === session.id);
-            if (idx >= 0) {
-              state.sessions.splice(idx, 1);
-              sharedState.selectedHistoryId = null;
-              toast(isEn() ? "Workout deleted" : "Тренировка удалена");
-              container.replaceWith(renderDesktopHistory());
-            }
-          }
-        );
-      }
+      onclick: requestDelete
     }, isEn() ? "Delete workout" : "Удалить тренировку");
 
     rightCard.append(delWorkoutBtn);
@@ -1276,8 +1249,13 @@ function openEditWorkoutDrawer(session, onSaved) {
       class: "btnP",
       style: "justify-content:center",
       onclick: () => {
-        session.note = noteInput.value.trim();
-        session.durationMin = Number(durInput.value) || session.durationMin;
+        const durationMin = Math.round(Number(durInput.value));
+        if (!Number.isFinite(durationMin) || durationMin < 1) {
+          durInput.focus();
+          return;
+        }
+        saveSession({ ...session, note: noteInput.value.trim(), durationMin,
+          finishedAt: durationMin === session.durationMin ? session.finishedAt : session.startedAt + durationMin * 60000 });
         toast(isEn() ? "Workout updated" : "Тренировка обновлена");
         sh.close();
         if (onSaved) onSaved();
@@ -1496,8 +1474,8 @@ export function renderDesktopExercises() {
     let prWeight = 0, prReps = 0;
     historyEntries.forEach(({ entry }) => {
       (entry.sets || []).forEach(st => {
-        if (st.done && (st.weight || 0) > prWeight) {
-          prWeight = st.weight || 0;
+        if (isCounted(st) && addedKg(st, entry) > prWeight) {
+          prWeight = addedKg(st, entry);
           prReps = st.reps || 0;
         }
       });
@@ -1526,10 +1504,10 @@ export function renderDesktopExercises() {
         const dateStr = `${dt.getDate()} ${getMonthName(dt.getMonth())}`;
         let bestW = 0, bestR = 0, vol = 0;
         (entry.sets || []).forEach(st => {
-          if (st.done) {
-            vol += (st.weight || 0) * (st.reps || 0);
-            if ((st.weight || 0) > bestW) {
-              bestW = st.weight || 0;
+          if (isCounted(st)) {
+            vol += effectiveWeightKg(st, entry, session.bodyweightKg) * st.reps;
+            if (addedKg(st, entry) > bestW) {
+              bestW = addedKg(st, entry);
               bestR = st.reps || 0;
             }
           }
@@ -1922,7 +1900,7 @@ export function renderDesktopSettings() {
     onclick: () => {
       if ("caches" in window) {
         caches.keys().then(keys => {
-          keys.forEach(k => caches.delete(k));
+          keys.filter(k => /^fitness-(shell|runtime)-/.test(k)).forEach(k => caches.delete(k));
           toast(isEn() ? "Cache cleared" : "Кэш очищен");
         });
       }
@@ -1931,7 +1909,7 @@ export function renderDesktopSettings() {
 
   const rowApp = h("div", { class: "row" },
     h("span", { class: "lab" },
-      h("b", {}, isEn() ? "Fitness App Desktop v62" : "Приложение «Тренировки» Desktop v62"),
+      h("b", {}, isEn() ? "Fitness App Desktop v75" : "Приложение «Тренировки» Desktop v75"),
       h("span", {}, isEn() ? "Progressive Web App" : "PWA Офлайн + Облачная синхронизация")
     ),
     clearCacheBtn
@@ -1947,7 +1925,7 @@ export function renderDesktopSettings() {
     type: "button",
     class: "btnGhost",
     onclick: () => {
-      confirmDialog(
+      confirmAction(
         isEn() ? "Log out from account?" : "Выйти из аккаунта?",
         () => logoutProfile()
       );
@@ -2221,8 +2199,8 @@ function createExerciseProgressSvg(sessions, exerciseId) {
         const vol = entryVolume(e, bw);
         let bestW = 0, bestR = 0;
         (e.sets || []).forEach(st => {
-          if (st.done && (st.weight || 0) > bestW) {
-            bestW = st.weight || 0;
+          if (isCounted(st) && addedKg(st, e) > bestW) {
+            bestW = addedKg(st, e);
             bestR = st.reps || 0;
           }
         });
@@ -2351,8 +2329,8 @@ function createExerciseDetailSvg(historyEntries) {
     const vol = entryVolume(entry, bw);
     let bestW = 0, bestR = 0;
     (entry.sets || []).forEach(st => {
-      if (st.done && (st.weight || 0) > bestW) {
-        bestW = st.weight || 0;
+      if (isCounted(st) && addedKg(st, entry) > bestW) {
+        bestW = addedKg(st, entry);
         bestR = st.reps || 0;
       }
     });
@@ -2661,10 +2639,12 @@ function calcPersonalRecords(doneSessions) {
       const ex = getExercise(e.exerciseId);
       const name = ex?.name || e.name || "Упражнение";
       (e.sets || []).forEach(st => {
-        if (st.done && st.weight && st.reps) {
-          const e1 = epley(st.weight, st.reps);
+        if (isCounted(st) && st.reps <= MAX_E1RM_REPS) {
+          const load = effectiveWeightKg(st, e, s.bodyweightKg);
+          if (!load) return;
+          const e1 = epley(load, st.reps);
           if (!map[name] || e1 > map[name].e1rm) {
-            map[name] = { name, weight: st.weight, reps: st.reps, e1rm: e1 };
+            map[name] = { name, weight: load, reps: st.reps, e1rm: e1 };
           }
         }
       });
@@ -2679,10 +2659,7 @@ function calcMuscleVolumeMap(sessions) {
     (s.entries || []).forEach(e => {
       const ex = getExercise(e.exerciseId);
       const mg = ex?.muscleGroup || e.muscleGroup || "Другое";
-      let v = 0;
-      (e.sets || []).forEach(st => {
-        if (st.done) v += toKg(st.weight || 0, e.unit) * (st.reps || 0);
-      });
+      const v = entryVolume(e, s.bodyweightKg);
       map[mg] = (map[mg] || 0) + v;
     });
   });

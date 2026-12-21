@@ -103,7 +103,7 @@ export const PROGRAM_TEMPLATES = [
   }
 ];
 
-function ensureExerciseInStore(exDef) {
+export function ensureExerciseInStore(exDef) {
   let ex = getExercise(exDef.exerciseId);
   if (!ex) {
     const common = COMMON_LIBRARY_EXERCISES.find(e => e.id === exDef.exerciseId);

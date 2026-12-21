@@ -1,6 +1,6 @@
 import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtNum, fmtRest, icon, debounce, enableDragSort, haptic, fmtRelativeDate, showUndoSnackbar } from "../ui.js";
 import { state, getExercise, getProgram, saveProgram, saveSession, deleteSession, activeSession, doneSessions, lastValues, stepFor, uid, unitLabel, warmupSymbol } from "../store.js";
-import { sessionStats, loadIndex, pickBaseline, compareWithPrevious, personalRecords, formatNum, fromKg, byStart } from "../metrics.js";
+import { elapsedSec, trackedSets, sessionStats, loadIndex, pickBaseline, compareWithPrevious, personalRecords, formatNum, fromKg, byStart } from "../metrics.js";
 import { entryCard, checkSetPR } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
 import { startRest, stopRest, pauseRest, resumeRest } from "../timer.js";
@@ -189,7 +189,6 @@ function renderShareCanvas(canvas, session, meta, theme = "dark", ratio = "9:16"
   let totalWorkSets = 0;
   let totalPrCount = 0;
   for (const e of session.entries || []) {
-    if (e.skipped) continue;
     const work = (e.sets || []).filter(s => s.done && !s.isWarmup && s.reps > 0);
     if (!work.length) continue;
     totalWorkSets += work.length;
@@ -340,7 +339,7 @@ function renderShareCanvas(canvas, session, meta, theme = "dark", ratio = "9:16"
 
   // Карточка 3: Рабочих сетов
   const setsVal = String(totalWorkSets);
-  const exCount = session.entries ? session.entries.filter(e => !e.skipped).length : 0;
+  const exCount = session.entries ? session.entries.filter(e => trackedSets(e).length).length : 0;
   const setsSub = isEn()
     ? `${exCount} ${exCount === 1 ? "exercise" : "exercises"}`
     : `${exCount} ${exCount >= 2 && exCount <= 4 ? "упражнения" : "упражнений"}`;
@@ -740,7 +739,7 @@ export function computeSummaryMeta(session) {
     if (!basePr) continue;
     let bestW = null, bestE1 = null;
     for (const s of e.sets || []) {
-      const pr = checkSetPR(s, e.unit, basePr);
+      const pr = checkSetPR(s, e.unit, basePr, e, session.bodyweightKg);
       if (pr) {
         if (pr.beatW && (bestW === null || pr.wKg > bestW)) bestW = pr.wKg;
         if (pr.beatE1 && (bestE1 === null || pr.e1 > bestE1)) bestE1 = pr.e1;
@@ -828,7 +827,7 @@ export function showSummary(session, { onUndo } = {}) {
     vsPrevSub = t("workout.sumBaselineFirst");
   }
 
-  const completedSets = (session.entries || []).reduce((sum, e) => sum + (e.skipped ? 0 : (e.sets || []).filter(s => s.done).length), 0);
+  const completedSets = (session.entries || []).reduce((sum, e) => sum + (e.sets || []).filter(s => s.done).length, 0);
 
   let sh;
   const sheetContent = h("div", { class: "stack" },
@@ -916,8 +915,7 @@ export function mount(root) {
     let total = 0, done = 0;
     const allSets = [];
     for (const e of session.entries || []) {
-      if (e.skipped) continue;
-      for (const s of e.sets || []) {
+      for (const s of trackedSets(e)) {
         total++;
         if (s.done) done++;
         allSets.push(s);
@@ -1088,8 +1086,7 @@ export function mount(root) {
     if (act) {
       let actTotal = 0, actDone = 0;
       for (const e of act.entries || []) {
-        if (e.skipped) continue;
-        for (const s of e.sets || []) { actTotal++; if (s.done) actDone++; }
+        for (const s of trackedSets(e)) { actTotal++; if (s.done) actDone++; }
       }
       orbSubEl.textContent = t("workout.activeOrbSub", { done: actDone, total: actTotal, date: fmtDate(act.startedAt) });
       orbBtnEl = h("button", {
@@ -1207,8 +1204,7 @@ export function mount(root) {
     if (act) {
       let actTotal = 0, actDone = 0;
       for (const e of act.entries || []) {
-        if (e.skipped) continue;
-        for (const s of e.sets || []) { actTotal++; if (s.done) actDone++; }
+        for (const s of trackedSets(e)) { actTotal++; if (s.done) actDone++; }
       }
       const resumeBanner = h("div", {
         class: "resume-banner",
@@ -1247,11 +1243,6 @@ export function mount(root) {
     );
   }
 
-  function elapsedSec(s, now = Date.now()) {
-    if (!s) return 0;
-    const pausedMs = (Number(s.pausedTotalMs) || 0) + (s.pausedAt ? Math.max(0, now - s.pausedAt) : 0);
-    return Math.max(0, (now - s.startedAt - pausedMs) / 1000);
-  }
 
   function open(s) {
     mode = "active"; session = s;
@@ -1328,6 +1319,7 @@ export function mount(root) {
       entry._key = entry._key || uid();
       entriesBox.append(entryCard(entry, {
         index: i, count: session.entries.length, key: entry._key, reorder: session.entries.length > 1,
+        bodyweightKg: session.bodyweightKg,
         prBaseline: priorPrs.get(entry.exerciseId) || null,
         onChange: () => { persist(); updateProgress(); },
         rerender: () => { paintEntries(); updateProgress(); },
@@ -1383,8 +1375,8 @@ export function mount(root) {
   }
 
   async function requestFinish() {
-    const doneCount = session.entries.reduce((n, e) => n + (e.skipped ? 0 : e.sets.filter(s => s.done).length), 0);
-    const totalSets = session.entries.reduce((n, e) => n + (e.skipped ? 0 : e.sets.length), 0);
+    const doneCount = session.entries.reduce((n, e) => n + e.sets.filter(s => s.done).length, 0);
+    const totalSets = session.entries.reduce((n, e) => n + trackedSets(e).length, 0);
     const undone = totalSets - doneCount;
 
     if (!doneCount) {
@@ -1400,15 +1392,14 @@ export function mount(root) {
     const u = unitLabel(state.settings.defaultUnit || "kg");
     const volConv = fromKg(st.volume || 0, state.settings.defaultUnit || "kg");
     const volStr = volConv >= 10000
-      ? `${formatNum(volConv / 1000, 1)} ${t("progress.tonUnit")}`
+      ? `${formatNum(st.volume / 1000, 1)} ${t("progress.tonUnit")}`
       : `${formatNum(volConv, 0)} ${u}`;
 
     let prCount = 0;
     for (const e of session.entries || []) {
-      if (e.skipped) continue;
       const basePr = priorPrs.get(e.exerciseId);
       for (const s of e.sets || []) {
-        if (checkSetPR(s, e.unit, basePr)) prCount++;
+        if (checkSetPR(s, e.unit, basePr, e, session.bodyweightKg)) prCount++;
       }
     }
 
@@ -1435,9 +1426,15 @@ export function mount(root) {
     persist.flush();
     const now = Date.now();
     const totalSec = elapsedSec(session, now);
+    const beforeFinish = session;
+    session = { ...session };
     delete session.pausedAt;
     delete session.pausedTotalMs;
-    session.entries = session.entries.filter(e => !e.skipped || e.sets.some(s => s.done)).map(({ _key, _expanded, progression, ...rest }) => rest);
+    session.entries = session.entries
+      .filter(e => !e.skipped || e.sets.some(s => s.done))
+      .map(({ _key, _expanded, progression, ...entry }) => ({
+        ...entry, skipped: false, sets: trackedSets(entry)
+      }));
     session.bodyweightKg = session.bodyweightKg ?? state.settings.bodyweightKg ?? null;
     session.finishedAt = now;
     session.status = "done";
@@ -1448,10 +1445,7 @@ export function mount(root) {
     home();
     showSummary(saved, {
       onUndo: () => {
-        saved.status = "active";
-        saved.finishedAt = null;
-        saveSession(saved);
-        open(saved);
+        open(saveSession(beforeFinish));
         toast(t("workout.undoRestoredToast"));
       }
     });

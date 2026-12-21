@@ -1,9 +1,10 @@
+import { convertWeight } from "./metrics.js";
 ﻿// Хранилище состояния в памяти поверх Firebase Realtime Database + локального офлайн-кэша.
 // Аккаунт = пользователь Firebase Auth; все данные и локальные ключи привязаны к uid.
 import {
   watchCollection, saveDoc, removeDoc, bulkSave, bulkRemove,
   setSpaceUser, getSpaceUser, watchSharedExercises, lsGetUser, lsSetUser, clearLocalUserData,
-  pendingCount, waitForSync, flushOfflineQueue, deleteUserBranch, onQueueChange
+  storageWarning, pendingCount, waitForSync, flushOfflineQueue, deleteUserBranch, onQueueChange
 } from "./db.js";
 import {
   signIn, signUp, signOutUser, reauthenticate, deleteCurrentUser, sendReset, auth
@@ -88,6 +89,12 @@ export const state = {
 setLang(state.settings.lang);
 
 const listeners = new Set();
+onQueueChange(() => {
+  const warning = storageWarning();
+  if (warning === !!state.sync.storageWarning) return;
+  state.sync.storageWarning = warning;
+  window.dispatchEvent(new CustomEvent("fitness-storage", { detail: warning }));
+});
 export function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function emit() { listeners.forEach(fn => { try { fn(); } catch (e) { console.error(e); } }); }
 
@@ -213,15 +220,28 @@ export async function deleteAccount(password) {
   if (!uidNow || auth.currentUser?.uid !== uidNow) throw Object.assign(new Error("no-user"), { code: "auth/requires-recent-login" });
   if (!navigator.onLine) throw Object.assign(new Error("offline"), { code: "auth/network-request-failed" });
   await reauthenticate(password);
+  if (getSpaceUser() !== uidNow || auth.currentUser?.uid !== uidNow) throw new Error("Account changed");
   stopSubscriptions();
+  let removed = false;
   try {
     await deleteUserBranch();
+    removed = true;
+    clearLocalUserData(uidNow);
+    if (auth.currentUser?.uid !== uidNow) throw new Error("Account changed");
     await deleteCurrentUser();
   } catch (e) {
-    init().catch(console.warn); // восстанавливаем подписки: аккаунт остался
+    if (getSpaceUser() === uidNow) {
+      if (removed) {
+        // Never replay old queued writes or seed the just-deleted branch.
+        activateUserSession(state.user);
+        emit();
+        throw Object.assign(new Error(t("auth.partialDelete")), { code: "auth/partial-delete" });
+      }
+      init().catch(console.warn);
+    }
     throw e;
   }
-  clearLocalUserData(uidNow);
+  if (getSpaceUser() !== uidNow) return;
   clearSession();
 }
 
@@ -312,7 +332,7 @@ export function init(onProgress) {
         }
         state.loaded[name] = true;
         if (!fromCache) serverLoaded[name] = true;
-        state.sync = { fromCache, pending, error: null };
+        state.sync = { fromCache, pending, error: null, storageWarning: storageWarning() };
         check(name); emit();
       }, err => {
         console.error("Firebase RTDB:", err);
@@ -401,6 +421,7 @@ export const deleteProgram = id => remove("programs", id);
 export const deleteExercise = id => remove("exercises", id);
 
 export const isExerciseUsed = id =>
+  state.programs.some(p => (p.items || []).some(it => it.exerciseId === id)) ||
   state.sessions.some(s => (s.entries || []).some(e => e.exerciseId === id));
 
 export const activeSession = () =>
@@ -413,11 +434,11 @@ export const doneSessions = programId =>
 const workingDone = s => s.done && !s.isWarmup && s.reps > 0;
 
 /** Последнее выполненное упражнение в программе (или в любой другой при programId=null/exclude). */
-function lastEntry(exerciseId, predicate) {
+function lastEntry(exerciseId, unit, predicate) {
   const list = state.sessions.filter(s => s.status === "done" && predicate(s)).sort((a, b) => b.startedAt - a.startedAt);
   for (const s of list) {
     const e = (s.entries || []).find(x => x.exerciseId === exerciseId && (x.sets || []).some(workingDone));
-    if (e) return { session: s, sets: e.sets.filter(workingDone) };
+    if (e) return { session: s, sets: e.sets.filter(workingDone).map(s => ({ ...s, weight: convertWeight(s.weight, e.unit, unit) })) };
   }
   return null;
 }
@@ -427,9 +448,9 @@ function lastEntry(exerciseId, predicate) {
  * Возвращает { sets: [{weight, reps}], source: 'program'|'other'|'start'|null, fromProgram }
  */
 export function lastValues(programId, ex) {
-  const same = lastEntry(ex.id, s => s.programId === programId);
+  const same = lastEntry(ex.id, ex.unit, s => s.programId === programId);
   if (same) return { sets: same.sets, source: "program" };
-  const other = lastEntry(ex.id, s => s.programId !== programId);
+  const other = lastEntry(ex.id, ex.unit, s => s.programId !== programId);
   if (other) return { sets: other.sets, source: "other", fromProgram: other.session.programName };
   if (ex.startWeight != null || (ex.startReps && ex.startReps.length)) {
     const n = Math.max((ex.startReps || []).length, 1);

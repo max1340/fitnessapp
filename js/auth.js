@@ -93,6 +93,7 @@ export const deleteCurrentUser = () => {
 export function authErrorMessage(err) {
   const code = err && err.code ? String(err.code) : "";
   switch (code) {
+    case "auth/partial-delete": return t("auth.partialDelete");
     case "auth/invalid-credential":
     case "auth/wrong-password":
     case "auth/invalid-login-credentials":

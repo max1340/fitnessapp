@@ -1,6 +1,6 @@
 import { h, clear, sheet, confirmDialog, toast, parseNum, fmtNum, fmtRest, fmtDate, icon, iconBtn, haptic } from "../ui.js";
 import { state, saveExercise, deleteExercise, isExerciseUsed, getExercise, doneSessions, unitLabel, warmupSymbol } from "../store.js";
-import { personalRecords, fromKg, formatNum } from "../metrics.js";
+import { personalRecords, convertWeight, fromKg, formatNum } from "../metrics.js";
 import { t, getMuscleHints } from "../i18n.js";
 
 export const muscleOptions = () => [...new Set([...getMuscleHints(), ...state.exercises.map(e => e.muscleGroup).filter(Boolean)])];
@@ -176,6 +176,7 @@ export function openExerciseForm(ex, onSaved) {
       name: nm,
       muscleGroup: muscle.value.trim(),
       unit: curUnit,
+      startWeight: convertWeight(e.startWeight, e.unit, curUnit) ?? null,
       defaultSets: Math.max(1, Math.round(parseNum(sets.value) || 3)),
       defaultRestSec: Math.max(0, Math.round(parseNum(rest.value) ?? 210)),
       isBodyweight: isBw.checked,

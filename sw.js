@@ -1,6 +1,6 @@
 // Service worker: app shell (precache) + runtime-кэш модулей Firebase с CDN gstatic.
 // Увеличивайте CACHE_VERSION при каждом релизе, чтобы клиенты обновили оболочку.
-const CACHE_VERSION = "v74";
+const CACHE_VERSION = "v75";
 const SHELL_CACHE = "fitness-shell-" + CACHE_VERSION;
 const RUNTIME_CACHE = "fitness-runtime-" + CACHE_VERSION;
 
@@ -30,7 +30,7 @@ self.addEventListener("install", event => {
 
 self.addEventListener("activate", event => {
   event.waitUntil((async () => {
-    for (const k of await caches.keys()) if (![SHELL_CACHE, RUNTIME_CACHE].includes(k)) await caches.delete(k);
+    for (const k of await caches.keys()) if (/^fitness-(shell|runtime)-/.test(k) && ![SHELL_CACHE, RUNTIME_CACHE].includes(k)) await caches.delete(k);
     await self.clients.claim();
   })());
 });

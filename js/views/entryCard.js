@@ -1,10 +1,11 @@
 // Карточка упражнения с сетами. Используется и в активной тренировке, и в редактировании истории.
 import { h, icon, iconBtn, fmtNum, parseNum, toast, haptic, showUndoSnackbar } from "../ui.js";
 import { state, getExercise, stepFor, unitLabel, warmupSymbol } from "../store.js";
-import { toKg, epley, MAX_E1RM_REPS } from "../metrics.js";
+import { effectiveWeightKg, toKg, epley, MAX_E1RM_REPS } from "../metrics.js";
 import { openExerciseHistory } from "./exercises.js";
 import { t, isEn, localizeHintString } from "../i18n.js";
 
+let stopRepeat = null;
 const round = n => Math.round(n * 100) / 100;
 const COACH_WARMUP_KEY = "fitness.coachmark.warmup";
 
@@ -12,7 +13,7 @@ const COACH_WARMUP_KEY = "fitness.coachmark.warmup";
 export function calcPlates(totalWeight, unit = "kg") {
   const isLb = unit === "lb";
   const bar = isLb ? 45 : 20;
-  if (!totalWeight || totalWeight <= bar) return null;
+  if (!Number.isFinite(totalWeight) || totalWeight > 5000 || totalWeight <= bar) return null;
   let side = Math.round(((totalWeight - bar) / 2) * 100) / 100;
   if (side <= 0) return null;
   const available = isLb ? [45, 35, 25, 10, 5, 2.5] : [25, 20, 15, 10, 5, 2.5, 1.25];
@@ -23,17 +24,19 @@ export function calcPlates(totalWeight, unit = "kg") {
       side = Math.round((side - p) * 100) / 100;
     }
   }
-  if (used.length === 0) return null;
+  if (!used.length || Math.abs(totalWeight - bar - 2 * used.reduce((a,b) => a+b, 0)) > 1e-6) return null;
   return used.join("+");
 }
 
 /** Проверяет, побил ли выполненный рабочий сет исторический рекорд упражнения. */
-export function checkSetPR(set, unit, basePr) {
-  if (!basePr || !set || !set.done || set.isWarmup || !(set.reps > 0) || !(set.weight > 0)) return null;
+export function checkSetPR(set, unit, basePr, entry = { unit }, bodyweightKg = 0) {
+  if (!basePr || !set || !set.done || set.isWarmup || !(set.reps > 0)) return null;
   if (basePr.weightKg === null && basePr.e1rmKg === null) return null;
-  const wKg = toKg(set.weight, unit);
+  const wKg = toKg(set.weight ?? 0, unit);
+  const load = effectiveWeightKg(set, entry, bodyweightKg);
+  if (!(load > 0)) return null;
   const beatW = basePr.weightKg !== null && wKg > basePr.weightKg + 1e-6;
-  const e1 = set.reps <= MAX_E1RM_REPS ? epley(wKg, set.reps) : null;
+  const e1 = set.reps <= MAX_E1RM_REPS ? epley(load, set.reps) : null;
   const beatE1 = e1 !== null && basePr.e1rmKg !== null && e1 > basePr.e1rmKg + 1e-6;
   if (!beatW && !beatE1) return null;
   return { beatW, beatE1, wKg, e1 };
@@ -60,6 +63,8 @@ export function entryCard(entry, ctx) {
   const setsBox = h("div", { class: "sets" });
   const weightInputs = new Map();
   const repsInputs = new Map();
+  const autoReps = new WeakMap();
+  const refreshRows = new Map();
 
   // Новый вес автоматически переносится на следующие невыполненные сеты, которые его ещё не меняли
   function propagateWeight(fromIdx, oldVal) {
@@ -77,11 +82,14 @@ export function entryCard(entry, ctx) {
   // Повторы переносятся в следующие пустые (не заполненные) рабочие сеты
   function propagateReps(fromIdx) {
     const nv = entry.sets[fromIdx].reps;
-    if (nv == null || entry.sets[fromIdx].isWarmup) return;
+    const source = entry.sets[fromIdx];
+    autoReps.delete(source);
+    if (source.isWarmup) return;
     for (let j = fromIdx + 1; j < entry.sets.length; j++) {
       const s = entry.sets[j];
       if (s.done || s.isWarmup) continue;
-      if (s.reps == null) {
+      if (s.reps == null || autoReps.get(s) === source) {
+        autoReps.set(s, source);
         s.reps = nv;
         const inp = repsInputs.get(s); if (inp) inp.value = fmtNum(nv);
       }
@@ -92,64 +100,60 @@ export function entryCard(entry, ctx) {
     const inp = h("input", { type: "text", inputmode: "decimal", autocomplete: "off", enterkeyhint: "done", value: fmtNum(set[key]), placeholder, "aria-label": label });
     if (key === "weight") weightInputs.set(set, inp);
     if (key === "reps") repsInputs.set(set, inp);
-    inp.addEventListener("input", () => {
-      const old = set[key]; set[key] = parseNum(inp.value);
+    function update(value, syncInput) {
       const idx = entry.sets.indexOf(set);
+      if (idx < 0) return;
+      const old = set[key];
+      set[key] = value;
+      if (syncInput) inp.value = fmtNum(value);
       if (key === "weight") propagateWeight(idx, old);
-      if (key === "reps") propagateReps(idx);
+      else propagateReps(idx);
       ctx.onChange();
-      if (isBarbell && key === "weight") paintSets();
-    });
+      // Keep the focused input and the pressed button mounted.
+      refreshRows.forEach(refresh => refresh());
+    }
+    inp.addEventListener("input", () => update(parseNum(inp.value), false));
     inp.addEventListener("focus", () => setTimeout(() => inp.select(), 0));
-
-    const bump = d => {
-      const cur = set[key] ?? 0, old = set[key];
-      set[key] = Math.max(min, round(cur + d));
-      inp.value = fmtNum(set[key]);
-      const idx = entry.sets.indexOf(set);
-      if (key === "weight") propagateWeight(idx, old);
-      if (key === "reps") propagateReps(idx);
-      ctx.onChange();
-      if (isBarbell && key === "weight") paintSets();
-    };
+    const bump = d => update(Math.max(min, round((set[key] ?? 0) + d)), true);
 
     // Long-press auto-increment with acceleration
     const setupAutoIncrement = (btn, delta) => {
-      let timer = null;
-      let interval = null;
-      let delay = 120;
-      let count = 0;
-
-      const stop = () => {
-        if (timer) clearTimeout(timer);
-        if (interval) clearInterval(interval);
-        timer = null;
-        interval = null;
-      };
-
-      const start = (e) => {
+      btn.addEventListener("pointerdown", e => {
+        if (e.button !== 0 || e.isPrimary === false) return;
+        stopRepeat?.();
+        const controller = new AbortController();
+        const options = { capture: true, signal: controller.signal };
+        let timer, delay = 120, count = 0;
+        const stop = () => {
+          controller.abort();
+          clearTimeout(timer);
+          if (stopRepeat === stop) stopRepeat = null;
+        };
+        const end = ev => { if (ev.pointerId === e.pointerId && (ev.type !== "pointerleave" || ev.target === btn)) stop(); };
+        stopRepeat = stop;
+        if (btn.hasPointerCapture?.(e.pointerId) === false && e.pointerType === "mouse") {
+          btn.setPointerCapture(e.pointerId);
+          btn.addEventListener("pointermove", ev => {
+            if (ev.pointerId !== e.pointerId) return;
+            const r = btn.getBoundingClientRect();
+            if (!ev.buttons || ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) stop();
+          }, options);
+        }
+        for (const type of ["pointerup", "pointercancel"]) window.addEventListener(type, end, options);
+        for (const type of ["pointerleave", "lostpointercapture"]) btn.addEventListener(type, end, options);
+        for (const type of ["blur", "pagehide"]) window.addEventListener(type, stop, options);
+        document.addEventListener("visibilitychange", stop, options);
+        const repeat = () => {
+          if (!btn.isConnected || document.hidden || !entry.sets.includes(set)) return stop();
+          bump(delta);
+          if (++count % 6 === 0) delay = Math.max(40, delay - 25);
+          if (!controller.signal.aborted) timer = setTimeout(repeat, delay);
+        };
         haptic("light");
         bump(delta);
-        count = 0;
-        delay = 120;
-        stop();
-        timer = setTimeout(() => {
-          interval = setInterval(() => {
-            bump(delta);
-            count++;
-            if (count > 5 && delay > 45) {
-              clearInterval(interval);
-              delay = Math.max(40, delay - 25);
-              interval = setInterval(() => bump(delta), delay);
-            }
-          }, delay);
-        }, 340);
-      };
-
-      btn.addEventListener("pointerdown", start);
-      btn.addEventListener("pointerup", stop);
-      btn.addEventListener("pointercancel", stop);
-      btn.addEventListener("pointerleave", stop);
+        timer = setTimeout(repeat, 460);
+      });
+      btn.addEventListener("click", e => { if (e.detail === 0) bump(delta); });
     };
 
     const minusBtn = h("button", { class: "btn step", type: "button", "aria-label": t("entry.minusAria", { label }) }, icon("minus", 14));
@@ -167,6 +171,7 @@ export function entryCard(entry, ctx) {
       if (e.target.closest("input, button")) return;
       startX = e.clientX; startY = e.clientY; dx = 0; swiping = false; crossed = false;
       const move = ev => {
+        if (ev.pointerId !== e.pointerId) return;
         const curX = ev.clientX - startX, curY = ev.clientY - startY;
         if (!swiping) {
           if (Math.abs(curY) > 10 && Math.abs(curY) > Math.abs(curX)) { cleanup(); return; }
@@ -192,11 +197,12 @@ export function entryCard(entry, ctx) {
           }
         }
       };
-      const end = () => {
+      const end = ev => {
+        if (ev.pointerId !== e.pointerId) return;
         cleanup();
         if (!swiping) return;
         row.style.transition = "transform .18s cubic-bezier(.2, .8, .2, 1), opacity .18s ease";
-        if (dx < -70) {
+        if (ev.type === "pointerup" && dx < -70 && entry.sets.length > 1) {
           haptic("warning");
           row.style.transform = "translateX(-105%)";
           row.style.opacity = "0";
@@ -247,7 +253,7 @@ export function entryCard(entry, ctx) {
 
   function paintSets() {
     setsBox.replaceChildren();
-    weightInputs.clear(); repsInputs.clear();
+    refreshRows.clear(); weightInputs.clear(); repsInputs.clear();
     let n = 0;
     const wSym = warmupSymbol();
     entry.sets.forEach((set, i) => {
@@ -267,7 +273,7 @@ export function entryCard(entry, ctx) {
 
       const doneBtn = h("button", {
         class: "btn done-btn", type: "button", "aria-pressed": String(!!set.done), "aria-label": t("entry.setDoneAria"),
-        onclick: () => toggleDone(set, row, doneBtn, rowA, prSlot)
+        onclick: () => toggleDone(set, row, doneBtn, rowA)
       }, icon("check", 19));
 
       const rowA = h("div", { class: "set-main" },
@@ -295,26 +301,26 @@ export function entryCard(entry, ctx) {
           }, "↺ " + localizeHintString(set.hint))
         : null;
 
-      const hasPr = !!checkSetPR(set, unit, ctx.prBaseline);
-      const prSlot = h("span", { class: "pr-slot" }, hasPr ? h("span", { class: "pr-badge", title: t("entry.prTitle") }, "PR") : null);
-
-      // Plate math для штанговых упражнений
-      let plateEl = null;
-      if (isBarbell && set.weight && set.weight > (unit === "lb" ? 45 : 20)) {
-        const pStr = calcPlates(set.weight, unit);
-        if (pStr) {
-          const plateTxt = t("entry.plateSide", { plates: pStr }) || (isEn() ? `${pStr} / side` : `${pStr} / ст.`);
-          plateEl = h("span", { class: "plate-math", title: plateTxt }, plateTxt);
-        }
-      }
-
-      const showSub = !!(hintEl || hasPr || plateEl);
-      const rowB = h("div", { class: "set-sub", hidden: !showSub }, hintEl, plateEl, prSlot);
+      const prSlot = h("span", { class: "pr-slot" });
+      const plateEl = h("span", { class: "plate-math" });
+      const rowB = h("div", { class: "set-sub" }, hintEl, plateEl, prSlot);
+      const refresh = () => {
+        const plates = isBarbell && calcPlates(set.weight, unit);
+        plateEl.hidden = !plates;
+        plateEl.textContent = plateEl.title = plates ? t("entry.plateSide", { plates }) : "";
+        const pr = checkSetPR(set, unit, ctx.prBaseline, entry, ctx.bodyweightKg);
+        prSlot.replaceChildren(pr ? h("span", { class: "pr-badge", title: t("entry.prTitle") }, "PR") : "");
+        if (hintEl) hintEl.hidden = set.done;
+        rowB.hidden = !(pr || plates || (hintEl && !set.done));
+      };
+      refreshRows.set(set, refresh);
+      refresh();
 
       const delSet = () => {
-        const deletedSet = entry.sets[i];
-        const deletedIdx = i;
-        entry.sets.splice(i, 1);
+        const deletedIdx = entry.sets.indexOf(set);
+        if (deletedIdx < 0 || entry.sets.length <= 1) return;
+        const deletedSet = set;
+        entry.sets.splice(deletedIdx, 1);
         ctx.onChange();
         paintSets();
         setCollapsed(!entry._expanded);
@@ -343,7 +349,7 @@ export function entryCard(entry, ctx) {
   }
 
   let collapseTimer = null;
-  function toggleDone(set, row, btn, rowA, prSlot) {
+  function toggleDone(set, row, btn, rowA) {
     if (!set.done && !(set.reps > 0)) {
       haptic("error");
       const inputs = rowA.querySelectorAll("input"); inputs[1] && inputs[1].focus(); return;
@@ -353,10 +359,8 @@ export function entryCard(entry, ctx) {
     set.completedAt = set.done ? Date.now() : null;
     row.classList.toggle("done", set.done);
     btn.setAttribute("aria-pressed", String(set.done));
-    const pr = checkSetPR(set, unit, ctx.prBaseline);
-    prSlot.replaceChildren(pr ? h("span", { class: "pr-badge", title: t("entry.prTitle") }, "PR") : "");
-    const sub = row.querySelector(".set-sub");
-    if (sub) sub.hidden = !pr && !row.querySelector(".plate-math");
+    const pr = checkSetPR(set, unit, ctx.prBaseline, entry, ctx.bodyweightKg);
+    refreshRows.get(set)?.();
     const allCompleted = entry.sets.length > 0 && entry.sets.every(s => s.done);
     updateEntryStatus();
     if (!set.done) {
@@ -455,12 +459,15 @@ export function entryCard(entry, ctx) {
       const firstWork = entry.sets.find(s => !s.isWarmup && (s.weight > 0 || s.hintWeight > 0));
       const workWeight = firstWork ? (firstWork.weight || firstWork.hintWeight || 0) : 0;
       const bar = unit === "lb" ? 45 : 20;
-      const targetW = workWeight > bar ? workWeight : (bar * 2);
+      const floor = isBarbell ? bar : step;
+      if (!(workWeight > floor) || !(step > 0)) {
+        toast(isEn() ? "Enter a working weight above " + floor + " " + unitLabel(unit) : "Укажите рабочий вес больше " + floor + " " + unitLabel(unit));
+        return;
+      }
       const percentages = [0.45, 0.60, 0.75, 0.85];
       const repsList = [10, 6, 4, 2];
       const newWarmups = percentages.map((pct, idx) => {
-        let w = Math.round((targetW * pct) / 2.5) * 2.5;
-        if (w < bar) w = bar;
+        const w = round(Math.max(floor, Math.round(workWeight * pct / step) * step));
         return {
           reps: repsList[idx],
           weight: w,
@@ -471,7 +478,8 @@ export function entryCard(entry, ctx) {
           hintWeight: w,
           hintReps: repsList[idx]
         };
-      });
+      }).filter((s, i, list) => s.weight < workWeight && (!i || s.weight !== list[i-1].weight));
+      if (!newWarmups.length) return;
       entry.sets.unshift(...newWarmups);
       ctx.onChange();
       paintSets();
@@ -546,7 +554,7 @@ export function entryCard(entry, ctx) {
     const lbl = isCol ? t("entry.expand") : t("entry.collapse");
     foldBtn.setAttribute("aria-label", lbl);
     foldBtn.setAttribute("title", lbl);
-    const hasEntryPR = entry.sets.some(s => checkSetPR(s, unit, ctx.prBaseline));
+    const hasEntryPR = entry.sets.some(s => checkSetPR(s, unit, ctx.prBaseline, entry, ctx.bodyweightKg));
     headPrBadge.hidden = !(isCol && hasEntryPR);
     if (muscleTagEl) muscleTagEl.hidden = isCol;
     if (clockIconEl) clockIconEl.hidden = isCol;

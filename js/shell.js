@@ -1,5 +1,6 @@
+import { elapsedSec as sessionSeconds, trackedSets } from "./metrics.js";
 // Контроллер оболочек (Desktop vs Mobile)
-import { state, updateSettings, activeSession, getProgram } from "./store.js";
+import { pendingCount, state, updateSettings, activeSession, getProgram } from "./store.js";
 import { h, clear, icon, toast } from "./ui.js";
 import { t, isEn } from "./i18n.js";
 import { openPalette } from "./palette.js";
@@ -258,7 +259,7 @@ export function updateRailUserInfo() {
 export function updateRailSyncStatus() {
   if (!railSyncPillEl) return;
   const isOnline = navigator.onLine;
-  const qCount = typeof state.sync?.pendingCount === "function" ? state.sync.pendingCount() : 0;
+  const qCount = pendingCount();
   const s = state.sync;
   const dot = railSyncPillEl.querySelector("i");
   const text = railSyncPillEl.querySelector("span");
@@ -307,15 +308,14 @@ export function updateLiveStrip() {
   }
 
   const progName = session.name || (session.programId && getProgram(session.programId)?.name) || t("builder.defaultProgName") || "Fullbody";
-  const elapsedMs = Math.max(0, Date.now() - (session.startedAt || Date.now()));
-  const totalSec = Math.floor(elapsedMs / 1000);
+  const totalSec = Math.floor(sessionSeconds(session));
   const m = Math.floor(totalSec / 60);
   const s = totalSec % 60;
   const timeStr = `${m}:${s < 10 ? "0" : ""}${s}`;
 
   let totalSets = 0, doneSets = 0;
   (session.entries || []).forEach(e => {
-    (e.sets || []).forEach(st => {
+    trackedSets(e).forEach(st => {
       totalSets++;
       if (st.done) doneSets++;
     });

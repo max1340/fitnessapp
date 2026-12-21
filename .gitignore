@@ -12,3 +12,6 @@ Thumbs.db
 *.apk
 
 
+
+node_modules/
+*.keystore
