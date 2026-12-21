@@ -1,5 +1,6 @@
 import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtShortDate, toLocalInput, fromLocalInput, parseNum, icon, iconBtn, haptic } from "../ui.js";
-import { state, saveSession, deleteSession, downloadCsv, unitLabel } from "../store.js";
+import { state, downloadCsv, unitLabel } from "../store.js";
+import { editHistory } from "./recovery.js";
 import { sessionStats, formatNum } from "../metrics.js";
 import { entryCard } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
@@ -162,11 +163,12 @@ function openEditor(original) {
     s.durationMin = d !== null && d > 0 ? Math.round(d) : null;
     s.finishedAt = s.durationMin ? s.startedAt + s.durationMin * 60000 : s.finishedAt;
   };
-  const save = () => {
+  const save = async () => {
     applyHeaderFields();
     s.entries.forEach((e, i) => { e.order = i; delete e._key; delete e._expanded; });
+    if (!await editHistory(original, s)) return;
     dirty = false;
-    saveSession(s); haptic("success"); sh.close(); toast(t("history.savedToast"));
+    haptic("success"); sh.close(); toast(t("history.savedToast"));
   };
   const sh = sheet(h("div", { class: "stack" },
     h("div", { class: "hist-open-head" },
@@ -192,7 +194,7 @@ function openEditor(original) {
     box,
     h("button", { class: "btn block", type: "button", onclick: () => pickExercise(ex => { s.entries.push({ ...buildEntry(ex, s.programId, s.entries.length), extra: true }); dirty = true; paint(); }, { multi: true }) }, t("workout.addExerciseBtn")),
     h("button", { class: "btn primary block", type: "button", onclick: save }, t("common.save")),
-    h("button", { class: "btn block", type: "button", onclick: async () => { if (await confirmDialog(t("history.deleteConfirm"), { ok: t("common.delete"), danger: true })) { dirty = false; deleteSession(s.id); sh.close(); } } }, t("history.deleteBtn"))),
+    h("button", { class: "btn block", type: "button", onclick: async () => { if (await confirmDialog(t("history.deleteConfirm"), { ok: t("common.delete"), danger: true })) { if (await editHistory(original)) { dirty = false; sh.close(); } } } }, t("history.deleteBtn"))),
     {
       title: fmtDate(s.startedAt), full: true,
       beforeClose: () => (!dirty ? true : confirmDialog(t("common.unsavedConfirm"), { ok: t("common.close"), cancel: t("common.stay"), danger: true }))
@@ -219,7 +221,7 @@ export function mount(root) {
         iconBtn("share", t("history.summaryBtnAria"), () => showSummary(s)),
         iconBtn("trash", t("history.deleteBtn"), async () => {
           if (await confirmDialog(t("history.deleteItemConfirm", { name: s.programName, date: fmtDate(s.startedAt) }), { ok: t("common.delete"), danger: true })) {
-            deleteSession(s.id); toast(t("workout.deletedToast"));
+            if (await editHistory(s)) toast(t("workout.deletedToast"));
           }
         })));
     }

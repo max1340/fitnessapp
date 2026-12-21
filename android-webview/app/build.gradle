@@ -2,6 +2,10 @@ plugins {
     id 'com.android.application'
 }
 
+def signingDir = new File(gradle.gradleUserHomeDir, 'fitnessapp')
+def signingFile = new File(signingDir, 'signing.json')
+def signingSecrets = signingFile.exists() ? new groovy.json.JsonSlurper().parse(signingFile) : [:]
+
 android {
     namespace 'com.max1340.fitnessapp'
     compileSdk 34
@@ -10,16 +14,16 @@ android {
         applicationId "com.max1340.fitnessapp"
         minSdk 24
         targetSdk 34
-        versionCode 2
-        versionName "1.0.1"
+        versionCode 3
+        versionName "1.1.0"
     }
 
     signingConfigs {
         release {
-            storeFile file('../android.keystore')
-            storePassword 'fitness123'
+            storeFile new File(signingDir, 'android.keystore')
+            storePassword signingSecrets.storePassword
             keyAlias 'android'
-            keyPassword 'fitness123'
+            keyPassword signingSecrets.keyPassword
         }
     }
 

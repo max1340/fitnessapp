@@ -338,6 +338,7 @@ function showAuthFlow() {
   currentId = null;
   clear(main);
   openAuthScreen(async () => {
+    if (location.search === "?login=1" && isDesktop()) { location.replace("desktop.html" + location.hash); return; }
     authOpen = false;
     lastLang = getLang();
     buildNav();
@@ -453,6 +454,7 @@ async function boot() {
   // Состояние входа берётся из IndexedDB без сети; без сессии (или по таймауту) показываем экран входа.
   const user = await waitForInitialAuth();
   if (user) {
+    if (location.search === "?login=1" && isDesktop()) { location.replace("desktop.html" + location.hash); return; }
     activateUserSession(user);
     await init((ratio, text) => setSplash(20 + ratio * 75, text));
     if (getLang() !== lastLang) {

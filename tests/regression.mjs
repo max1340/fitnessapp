@@ -1,3 +1,4 @@
+import "fake-indexeddb/auto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -126,8 +127,14 @@ test("work sets, bodyweight PRs, unit conversion, pauses, program references",()
   store.state.programs=[{id:"p",name:"Test",items:[{exerciseId:"b",sets:3}]}];
   assert.equal(store.isExerciseUsed("b"),true);
 });
+const historyPath = "fitnessApp/users/tester1/sessions/test";
+async function until(condition) {
+  for(let i=0;i<100 && !condition();i++) await new Promise(r=>setTimeout(r,5));
+  assert.ok(condition());
+}
 test("desktop history renders and persists edits",async()=>{
   store.state.sessions=[structuredClone(sample)];
+  globalThis.remote=new Map([[historyPath,structuredClone(sample)]]);
   const view=desktop.renderDesktopHistory();
   document.body.append(view);
   view.querySelector('button[title="Редактировать тренировку"], button[title="Edit workout"]').click();
@@ -135,6 +142,7 @@ test("desktop history renders and persists edits",async()=>{
   note.value="edited";
   document.querySelector('input[type="number"]').value="40";
   note.parentElement.querySelector(".btnP").click();
+  await until(()=>store.state.sessions[0]?.note==="edited");
   assert.equal(store.state.sessions[0].note,"edited");
   assert.equal(writes.at(-1)[1].finishedAt,2500000);
 });
@@ -142,6 +150,7 @@ test("desktop history renders and persists edits",async()=>{
 test("history trash and bottom delete both respect cancellation and persist confirmation",async()=>{
   for(const selector of [".icBtn.danger",".btn.danger"]){
     store.state.sessions=[structuredClone(sample)];
+  globalThis.remote=new Map([[historyPath,structuredClone(sample)]]);
     const view=desktop.renderDesktopHistory();
     document.body.append(view);
     const btn=view.querySelector(selector);
@@ -152,7 +161,7 @@ test("history trash and bottom delete both respect cancellation and persist conf
     btn.click();
     document.querySelector("#sheets > :last-child .btn.primary").click();
     await Promise.resolve();
-    assert.equal(store.state.sessions.length,0);
+    await until(()=>store.state.sessions.length===0);
     assert.ok(writes.some(([path,data])=>path.endsWith("/sessions/test") && data===null));
   }
 });
@@ -227,13 +236,23 @@ test("service worker preserves unrelated caches and all shell files exist",async
   const handlers={},deleted=[];
   const shell=runInNewContext(readFileSync("sw.js","utf8")+"\n[SHELL, RUNTIME_CACHE]",{
     self:{addEventListener:(k,fn)=>handlers[k]=fn,clients:{claim(){}}},
-    caches:{keys:async()=>["other","fitness-shell-v74",shell[1]],delete:async k=>deleted.push(k)}
+    caches:{keys:async()=>["other","fitness-shell-v75","fitness-runtime-v75",shell[1]],delete:async k=>deleted.push(k)}
   });
   for(const path of shell[0]) assert.ok(existsSync(path),path);
   let done;
   handlers.activate({waitUntil:p=>done=p});
   await done;
-  assert.deepEqual(deleted,["fitness-shell-v74"]);
+  assert.deepEqual(deleted,["fitness-shell-v75","fitness-runtime-v75"]);
+});
+test("failed save survives disconnection and syncs after reconnect", async()=>{
+  globalThis.failWrite=true;
+  try {
+    await assert.rejects(db.saveDoc("sessions",sample),/offline/);
+    assert.equal(db.pendingCount(),1);
+  } finally { globalThis.failWrite=false; }
+  assert.equal(await db.flushOfflineQueue(),true);
+  assert.equal(db.pendingCount(),0);
+  assert.deepEqual(writes.at(-1)[1]["sessions/"+sample.id], JSON.parse(JSON.stringify(sample)));
 });
 test("storage quota warns, keeps pending data isolated, recovers on next save",async t=>{
   const stub=t.mock.method(window.Storage.prototype,"setItem",()=>{throw Error("quota")});
@@ -263,4 +282,95 @@ test("partial account removal can be retried without replaying stale sessions",a
   globalThis.failAuth=false;
   await store.deleteAccount("test");
   assert.equal(db.getSpaceUser(),null);
+});
+
+const recovery = await import("../js/backups.js");
+test("7 daily snapshots survive across sessions, with separate trash per profile", async()=>{
+  const now = Date.now();
+  for(let i=0;i<10;i++) await recovery.keepCopy("tester2","daily",String(i), now-(9-i)*86400000);
+  await recovery.keepCopy("tester2","daily","do not replace",now);
+  await recovery.keepCopy("tester2","trash","expired",now-31*86400000);
+  await recovery.keepCopy("tester2","trash","fresh",now);
+  const rows=await recovery.loadCopies("tester2");
+  assert.equal(rows.length,8);
+  assert.deepEqual(rows.filter(r=>r.kind==="daily").map(r=>r.json),["9","8","7","6","5","4","3"]);
+  assert.equal(rows.find(r=>r.kind==="trash").json,"fresh");
+  assert.equal((await recovery.loadCopies("tester1")).length,0);
+  await recovery.forgetCopies("tester2");
+  assert.equal((await recovery.loadCopies("tester2")).length,0);
+});
+test("restore from trash is idempotent and preserves every set and note",async()=>{
+  store.activateUserSession({uid:"tester1"});
+  const old={...structuredClone(sample),note:"Мои подходы"};
+  store.state.sessions=[old];
+  globalThis.remote=new Map([[historyPath,structuredClone(old)]]);
+  assert.ok(await store.changeHistory(old));
+  assert.equal(store.state.sessions.length,0);
+  const row=(await recovery.loadCopies("tester1")).find(r=>r.kind==="trash");
+  assert.equal(await store.importData(row.json),1);
+  assert.equal(await store.importData(row.json),0);
+  const restored=store.state.sessions[0];
+  assert.equal(restored.note,old.note);
+  assert.equal(restored.startedAt,old.startedAt);
+  for(const [i,set] of old.entries[0].sets.entries()) {
+    for(const k of Object.keys(set)) assert.equal(restored.entries[0].sets[i][k],set[k]);
+  }
+  assert.equal(store.state.sessions.length,1);
+});
+test("another device wins over a stale edit, delete or import", async()=>{
+  const old=store.state.sessions[0];
+  const newer={...old,note:"from phone"};
+  remote.set(historyPath,newer);
+  const count=writes.length;
+  assert.equal(await store.changeHistory(old,{...old,note:"stale"}),false);
+  assert.equal(await store.changeHistory(old),false);
+  const backup=store.exportData();
+  store.state.sessions=[];
+  assert.equal(await store.importData(backup),0);
+  assert.equal(writes.length,count);
+  assert.equal(remote.get(historyPath).note,"from phone");
+  await assert.rejects(store.importData(backup,"tester2"));
+});
+test("legacy desktop JSON restores missing sessions and merges weigh-ins without changing preferences",async()=>{
+  store.activateUserSession({uid:"tester1"});
+  globalThis.remote=new Map();
+  store.state.settings.stepKg=5;
+  store.state.bodyweightLog=[{t:10,weight:75}];
+  const sessions=Array.from({length:32},(_,i)=>({...sample,id:"workout"+i}));
+  const json=JSON.stringify({exportedAt:"2026-12-01",sessions,programs:[],exercises:[],
+    settings:{stepKg:1},bodyweightLog:[{t:10,weight:60},{t:11,weight:74}]});
+  assert.equal(await store.importData(json),32);
+  assert.equal(store.state.sessions.length,32);
+  assert.equal(store.state.settings.stepKg,5);
+  assert.deepEqual(store.state.bodyweightLog,[{t:10,weight:75},{t:11,weight:74}]);
+  const count=writes.length;
+  await assert.rejects(store.importData(JSON.stringify({app:"fitness-tracker",sessions:[sample,{...sample,id:"bad/id"}]})));
+  assert.equal(writes.length,count);
+  assert.equal(store.state.sessions.length,32);
+});
+test("failed local snapshot prevents history deletion",async t=>{
+  const old=store.state.sessions[0];
+  const count=writes.length;
+  t.mock.method(IDBObjectStore.prototype,"put",()=>{throw new DOMException("full","QuotaExceededError")});
+  await assert.rejects(store.changeHistory(old));
+  assert.equal(writes.length,count);
+  assert.equal(store.state.sessions.length,32);
+});
+
+test("stale pagehide and cleanup cannot reopen completed history or write to another profile",()=>{
+  store.activateUserSession({uid:"tester1"});
+  store.state.sessions=[{...structuredClone(sample),status:"active"}];
+  const root=document.createElement("main");
+  document.body.append(root);
+  const screen=workout.mount(root);
+  try {
+    store.state.sessions=[structuredClone(sample)];
+    const count=writes.length;
+    window.dispatchEvent(new window.Event("pagehide"));
+    assert.equal(store.state.sessions[0].status,"done");
+    store.activateUserSession({uid:"tester2"});
+    window.dispatchEvent(new window.Event("pagehide"));
+    assert.equal(writes.length,count);
+    assert.equal(store.state.sessions.length,0);
+  } finally { screen.destroy(); }
 });

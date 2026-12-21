@@ -81,9 +81,7 @@ export function openPalette(initialQuery = "") {
         sub: isEn() ? "Create a new program" : "Создать новую программу",
         cat: t("cmd.actions") || "Действия",
         action: () => {
-          location.hash = "#/programs";
-          sharedState.selectedProgramId = "new";
-          window.dispatchEvent(new CustomEvent("desktop-create-program"));
+          selectProgram("new");
         }
       },
       {
@@ -142,8 +140,7 @@ export function openPalette(initialQuery = "") {
       sub: isEn() ? `${(p.items || []).length} exercises` : `${(p.items || []).length} упр.`,
       cat: t("cmd.programs") || "Программы",
       action: () => {
-        sharedState.selectedProgramId = p.id;
-        location.hash = "#/programs";
+        selectProgram(p.id);
       },
       secondaryAction: () => {
         toast(isEn()
@@ -382,4 +379,11 @@ export function initHotkeys() {
       openHotkeysModal();
     }
   });
+}
+
+function selectProgram(id) {
+  const editor = document.getElementById("v-programs");
+  if (editor?.selectProgram) return editor.selectProgram(id);
+  sharedState.selectedProgramId = id;
+  location.hash = "#/programs";
 }

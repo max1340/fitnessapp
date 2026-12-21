@@ -1,7 +1,7 @@
 // Слой доступа к Firebase Realtime Database с локальным офлайн-кэшем и очередью досинхронизации.
 // Все данные пользователя лежат строго в fitnessApp/users/{uid}/..., доступ ограничен правилами БД (database.rules.json).
 // Локальные ключи имеют префикс fitness:{uid}: — данные одного аккаунта никогда не попадают другому на том же устройстве.
-import { getDatabase, ref, set, remove, update, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { getDatabase, ref, set, remove, update, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { firebaseConfig, ROOT_COLLECTION } from "../firebase-config.js";
 import { app, auth } from "./auth.js";
 
@@ -155,7 +155,7 @@ export function pendingCount() {
 
 let opSeq = 0;
 function enqueueOp(name, id, op, data = null) {
-  const opId = `${Date.now()}_${++opSeq}`;
+  const opId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}_${++opSeq}`;
   const q = readQueue();
   q[`${name}/${id}`] = { opId, name, id, op, data };
   writeQueue(q);
@@ -201,6 +201,7 @@ export function watchSharedExercises(cb) {
 
 /** Подписка на коллекцию в Realtime Database с мгновенной отдачей локального кэша. */
 export function watchCollection(name, cb, onError) {
+  const owner = currentUserId;
   const cached = readCache(name);
   if (cached || hasPendingFor(name)) {
     const merged = applyQueueToMap(name, cached);
@@ -208,6 +209,7 @@ export function watchCollection(name, cb, onError) {
   }
   const r = ref(db, colPath(name));
   return onValue(r, snap => {
+    if (currentUserId !== owner) return;
     const serverMap = snap.val() || {};
     const merged = applyQueueToMap(name, serverMap);
     writeCache(name, merged);
@@ -218,25 +220,28 @@ export function watchCollection(name, cb, onError) {
 
 /** Запись документа в ветку текущего пользователя. */
 export function saveDoc(name, obj) {
+  const owner = currentUserId;
   const clean = JSON.parse(JSON.stringify(obj));
   const { id } = clean;
   const opId = enqueueOp(name, id, "set", clean);
   return set(ref(db, docPath(name, id)), clean).then(() => {
-    dequeueOp(name, id, opId);
+    if (owner === currentUserId) dequeueOp(name, id, opId);
   });
 }
 
 /** Удаление документа из ветки текущего пользователя. */
 export function removeDoc(name, id) {
+  const owner = currentUserId;
   const opId = enqueueOp(name, id, "remove", null);
   return remove(ref(db, docPath(name, id))).then(() => {
-    dequeueOp(name, id, opId);
+    if (owner === currentUserId) dequeueOp(name, id, opId);
   });
 }
 
 /** Массовая запись одним атомарным update внутри ветки пользователя. items: [[collection, obj], ...] */
 export function bulkSave(items) {
   if (!items.length) return Promise.resolve();
+  const owner = currentUserId;
   const basePath = getBasePath();
   const updates = {};
   const ops = [];
@@ -247,6 +252,7 @@ export function bulkSave(items) {
     ops.push([name, clean.id, opId]);
   }
   return update(ref(db, basePath), updates).then(() => {
+    if (owner !== currentUserId) return;
     for (const [name, id, opId] of ops) dequeueOp(name, id, opId);
   });
 }
@@ -254,6 +260,7 @@ export function bulkSave(items) {
 /** Массовое удаление одним атомарным update внутри ветки пользователя. items: [[collection, id], ...] */
 export function bulkRemove(items) {
   if (!items.length) return Promise.resolve();
+  const owner = currentUserId;
   const basePath = getBasePath();
   const updates = {};
   const ops = [];
@@ -263,6 +270,7 @@ export function bulkRemove(items) {
     ops.push([name, id, opId]);
   }
   return update(ref(db, basePath), updates).then(() => {
+    if (owner !== currentUserId) return;
     for (const [name, id, opId] of ops) dequeueOp(name, id, opId);
   });
 }
@@ -271,26 +279,27 @@ export function bulkRemove(items) {
  * Досинхронизация накопленных офлайн-изменений. Выполняется только когда auth готов
  * и текущий пользователь Firebase совпадает с владельцем очереди; пишет только в ветку этого uid.
  */
-let flushing = null;
+const flushing = new Map();
 export function flushOfflineQueue() {
   const uid = currentUserId;
   if (!uid || auth.currentUser?.uid !== uid) return Promise.resolve(false);
   const q = readQueue();
   const entries = Object.values(q);
   if (!entries.length) return Promise.resolve(true);
-  if (flushing) return flushing;
+  if (flushing.has(uid)) return flushing.get(uid);
   const updates = {};
   for (const item of entries) {
     updates[`${item.name}/${item.id}`] = item.op === "set" ? item.data : null;
   }
-  flushing = update(ref(db, `${ROOT_COLLECTION}/users/${uid}`), updates).then(() => {
+  const request = update(ref(db, `${ROOT_COLLECTION}/users/${uid}`), updates).then(() => {
     if (currentUserId === uid) for (const item of entries) dequeueOp(item.name, item.id, item.opId);
     return true;
   }).catch(e => {
     console.warn("Офлайн-очередь будет отправлена позже:", e);
     return false;
-  }).finally(() => { flushing = null; });
-  return flushing;
+  }).finally(() => flushing.delete(uid));
+  flushing.set(uid, request);
+  return request;
 }
 
 /** Ожидание синхронизации очереди до timeoutMs. Возвращает true, если очередь пуста. */
@@ -320,4 +329,18 @@ if (typeof window !== "undefined") {
   window.addEventListener("storage", e => {
     if (e.key && e.key === queueKey()) notifyQueueChange();
   });
+}
+
+// Do not let a stale history editor or a restore replace a newer remote document.
+export async function guardedWrite(owner, name, id, value, accept) {
+  if (!owner || currentUserId !== owner || auth.currentUser?.uid !== owner)
+    throw new Error("Account changed");
+  const path = ref(db, docPath(name, id));
+  const clean = JSON.parse(JSON.stringify(value));
+  const result = await runTransaction(path, current => {
+    if (currentUserId !== owner || auth.currentUser?.uid !== owner ||
+        readQueue()[name + "/" + id] || !accept(current)) return;
+    return clean;
+  }, { applyLocally: false });
+  return result.committed && currentUserId === owner;
 }

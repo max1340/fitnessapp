@@ -1,5 +1,5 @@
 import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtNum, fmtRest, icon, debounce, enableDragSort, haptic, fmtRelativeDate, showUndoSnackbar } from "../ui.js";
-import { state, getExercise, getProgram, saveProgram, saveSession, deleteSession, activeSession, doneSessions, lastValues, stepFor, uid, unitLabel, warmupSymbol } from "../store.js";
+import { state, getSession, getExercise, getProgram, saveProgram, saveSession, deleteSession, activeSession, doneSessions, lastValues, stepFor, uid, unitLabel, warmupSymbol } from "../store.js";
 import { elapsedSec, trackedSets, sessionStats, loadIndex, pickBaseline, compareWithPrevious, personalRecords, formatNum, fromKg, byStart } from "../metrics.js";
 import { entryCard, checkSetPR } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
@@ -937,8 +937,17 @@ export function mount(root) {
     });
   };
 
-  const persist = debounce(() => { if (session) { saveSession(session, { silent: true }); updateProgress(); } }, 350);
-  const persistNow = () => { persist.flush(); if (session) { saveSession(session, { silent: true }); updateProgress(); } };
+  const workoutOwner = state.user?.uid;
+  function canSaveWorkout() {
+    return session && state.user?.uid === workoutOwner && getSession(session.id)?.status === "active";
+  }
+  const persist = debounce(() => {
+    if (canSaveWorkout()) { saveSession(session, { silent: true }); updateProgress(); }
+  }, 350);
+  const persistNow = () => {
+    persist.flush();
+    if (canSaveWorkout()) { saveSession(session, { silent: true }); updateProgress(); }
+  };
   const onVisibility = () => {
     if (document.visibilityState === "hidden") {
       if (mode === "active") persistNow();
@@ -1424,6 +1433,7 @@ export function mount(root) {
 
   function doFinish() {
     persist.flush();
+    if (!canSaveWorkout()) { home(); toast(isEn() ? "Workout changed on another device" : "Тренировка изменена на другом устройстве"); return; }
     const now = Date.now();
     const totalSec = elapsedSec(session, now);
     const beforeFinish = session;

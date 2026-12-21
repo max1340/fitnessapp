@@ -1,5 +1,6 @@
+import { recoveryButton } from "./recovery.js";
 ﻿import { h, clear, sheet, toast, confirmDialog, parseNum, fmtNum, fmtRest, icon, haptic } from "../ui.js";
-import { state, updateSettings, exportData, importData, downloadCsv, unitLabel, logoutProfile, doneSessions, pendingCount, waitForSync, flushOfflineQueue, logBodyweight, deleteAccount, saveDoc } from "../store.js";
+import { state, updateSettings, exportData, downloadCsv, unitLabel, logoutProfile, doneSessions, pendingCount, waitForSync, flushOfflineQueue, logBodyweight, deleteAccount, saveDoc } from "../store.js";
 import { authErrorMessage, sendReset } from "../auth.js";
 import { t, getLang } from "../i18n.js";
 import { isStandalone, promptPwaInstall } from "../pwa.js";
@@ -477,27 +478,17 @@ export function openSettings() {
         syncIcon.classList.add("spinning");
         try {
           flushOfflineQueue();
-          await waitForSync(5000);
+          if (!await waitForSync(5000) || !navigator.onLine || state.sync.error) {
+            toast(t("app.syncStatusPending"));
+            renderContent();
+            return;
+          }
           haptic("success");
           toast(t("settings.syncDone"));
         } catch { /* ignore */ }
         renderContent();
       }
     }, syncIcon);
-
-    const fileInp = h("input", { type: "file", accept: "application/json,.json", hidden: true });
-    fileInp.addEventListener("change", async () => {
-      const f = fileInp.files[0]; if (!f) return;
-      try {
-        const text = await f.text();
-        if (!(await confirmDialog(t("settings.importConfirm"), { ok: t("settings.importOk") }))) return;
-        const n = importData(text);
-        haptic("success");
-        toast(t("settings.importedToast", { n }));
-        renderContent();
-      } catch (e) { haptic("error"); toast(t("settings.importError", { msg: e.message })); }
-      fileInp.value = "";
-    });
 
     const dataCard = h("div", { class: "stg-card" },
       h("div", { class: "stg-row" },
@@ -524,13 +515,7 @@ export function openSettings() {
           setTimeout(() => URL.revokeObjectURL(a.href), 1000);
         }
       ),
-      row(
-        t("settings.importJsonBtn"),
-        t("settings.importJsonSub"),
-        h("span", { class: "stg-chevron" }, icon("chevronRight", 18)),
-        () => fileInp.click()
-      ),
-      fileInp
+      recoveryButton("btn block")
     );
 
     /* Category 5: ПРИЛОЖЕНИЕ */

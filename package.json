@@ -1,10 +1,13 @@
 {
   "devDependencies": {
+    "fake-indexeddb": "^6.2.9",
     "jsdom": "^26.1.0",
     "playwright-core": "^1.66.1"
   },
   "scripts": {
     "test": "node --test tests/*.mjs",
-    "test:browser": "node tests/browser.test.js"
+    "test:browser": "node tests/browser.test.js",
+    "test:desktop": "node tests/desktop.test.cjs",
+    "verify": "npm test && npm run test:browser && npm run test:desktop"
   }
 }

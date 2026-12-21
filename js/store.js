@@ -1,10 +1,11 @@
+import { keepCopy, forgetCopies } from "./backups.js";
 import { convertWeight } from "./metrics.js";
 ﻿// Хранилище состояния в памяти поверх Firebase Realtime Database + локального офлайн-кэша.
 // Аккаунт = пользователь Firebase Auth; все данные и локальные ключи привязаны к uid.
 import {
   watchCollection, saveDoc, removeDoc, bulkSave, bulkRemove,
   setSpaceUser, getSpaceUser, watchSharedExercises, lsGetUser, lsSetUser, clearLocalUserData,
-  storageWarning, pendingCount, waitForSync, flushOfflineQueue, deleteUserBranch, onQueueChange
+  guardedWrite, storageWarning, pendingCount, waitForSync, flushOfflineQueue, deleteUserBranch, onQueueChange
 } from "./db.js";
 import {
   signIn, signUp, signOutUser, reauthenticate, deleteCurrentUser, sendReset, auth
@@ -227,6 +228,7 @@ export async function deleteAccount(password) {
     await deleteUserBranch();
     removed = true;
     clearLocalUserData(uidNow);
+    await forgetCopies(uidNow);
     if (auth.currentUser?.uid !== uidNow) throw new Error("Account changed");
     await deleteCurrentUser();
   } catch (e) {
@@ -259,6 +261,13 @@ function mergeSharedExercisesIntoState(sharedDocs) {
 }
 
 /** Запуск подписок для текущего авторизованного профиля. */
+function dailyBackup(owner) {
+  if (owner !== getSpaceUser() || !owner || !state.sessions.length) return;
+  keepCopy(owner, "daily", exportData()).catch(() => {
+    if (getSpaceUser() === owner) window.dispatchEvent(new CustomEvent("fitness-backup-error"));
+  });
+}
+
 export function init(onProgress) {
   stopSubscriptions();
   const curUser = getSpaceUser();
@@ -279,6 +288,7 @@ export function init(onProgress) {
     };
 
     const unsubShared = watchSharedExercises(docs => {
+      if (getSpaceUser() !== curUser) return;
       state.sharedExercises = docs || [];
       if (state.loaded.exercises) mergeSharedExercisesIntoState(state.sharedExercises);
     });
@@ -288,11 +298,13 @@ export function init(onProgress) {
       const doneCount = Object.values(state.loaded).filter(Boolean).length;
       if (onProgress) onProgress(doneCount / COLLECTIONS.length, labels[lastLoaded] ? labels[lastLoaded]() : t("store.syncing"));
       if (!resolved && doneCount === COLLECTIONS.length) {
+        if (state.sync.fromCache) dailyBackup(curUser);
         resolved = true;
         resolve();
       }
       if (!autoSeeded && Object.values(serverLoaded).every(Boolean)) {
         autoSeeded = true;
+        dailyBackup(curUser);
         if (state.exercises.length < COMMON_LIBRARY_EXERCISES.length) {
           seedCommonExercises();
         }
@@ -302,6 +314,7 @@ export function init(onProgress) {
 
     for (const name of COLLECTIONS) {
       const unsub = watchCollection(name, (docs, fromCache, pending) => {
+        if (getSpaceUser() !== curUser) return;
         if (name === "meta") {
           const s = docs.find(d => d.id === "settings");
           if (s) {
@@ -414,9 +427,44 @@ export function saveSession(s, { silent = false } = {}) {
     saveDoc("sessions", obj).catch(e => console.error("save session", e));
     return obj;
   }
-  return upsert("sessions", obj);
+  const saved = upsert("sessions", obj);
+  if (obj.status === "done") dailyBackup(getSpaceUser());
+  return saved;
 }
-export const deleteSession = id => remove("sessions", id);
+// Active workouts can still be cancelled offline. Completed history uses guarded writes.
+export function deleteSession(id) {
+  if (getSession(id)?.status === "active") remove("sessions", id);
+}
+
+function comparable(doc) {
+  // RTDB omits nulls and empty collections and does not preserve object key order.
+  if (doc == null || typeof doc !== "object") return doc;
+  const pairs = Object.keys(doc).sort().map(k => [k, comparable(doc[k])]).filter(([,v]) => v != null);
+  return pairs.length ? Object.fromEntries(pairs) : null;
+}
+
+export async function changeHistory(original, edited = null) {
+  const owner = getSpaceUser();
+  if (!owner || original.status !== "done" || (edited && (edited.id !== original.id || edited.status !== "done")))
+    throw new Error(t("settings.importInvalid"));
+  const same = value => value && JSON.stringify(comparable(normalizeDoc("sessions", value))) ===
+    JSON.stringify(comparable(normalizeDoc("sessions", original)));
+  if (!same(getSession(original.id))) return false;
+  const key = await keepCopy(owner, edited ? "before" : "trash", edited ? exportData() :
+    JSON.stringify({ app: "fitness-tracker", version: 1, sessions: [original] }));
+  const committed = await guardedWrite(owner, "sessions", original.id, edited, same);
+  if (!committed) {
+    if (!edited) await forgetCopies(owner, key);
+    return false;
+  }
+  // The Firebase listener can fire before the promise resolves.
+  if (same(getSession(original.id))) {
+    state.sessions = edited ? state.sessions.map(s => s.id === original.id ? edited : s)
+      : state.sessions.filter(s => s.id !== original.id);
+    emit();
+  }
+  return true;
+}
 export const deleteProgram = id => remove("programs", id);
 export const deleteExercise = id => remove("exercises", id);
 
@@ -630,37 +678,68 @@ export function downloadCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-export function importData(json) {
+export function readBackup(json) {
   const data = JSON.parse(json);
-  if (data.app !== "fitness-tracker") throw new Error(t("settings.importInvalid"));
+  const collections = ["exercises", "programs", "sessions"];
+  const legacy = data && !data.app && data.exportedAt && data.settings &&
+    collections.every(name => Array.isArray(data[name]));
+  const invalid = () => { throw new Error(t("settings.importInvalid")); };
+  if (!data || (!legacy && data.app !== "fitness-tracker") || (data.version != null && data.version !== 1)) invalid();
   const items = [];
-  for (const name of ["exercises", "programs", "sessions"]) {
+  for (const name of collections) {
+    const seen = new Set();
+    if (data[name] == null) continue;
+    if (typeof data[name] !== "object") invalid();
     for (const raw of toArray(data[name])) {
-      // ключи Firebase не могут содержать . $ # [ ] /
-      if (!raw || typeof raw.id !== "string" || !raw.id || raw.id.length > 128 || /[.$#\[\]\/]/.test(raw.id)) continue;
-      const obj = normalizeDoc(name, raw);
-      items.push([name, obj]);
-      const list = state[name], i = list.findIndex(x => x.id === obj.id);
-      if (i >= 0) list[i] = obj; else list.push(obj);
+      if (!raw || typeof raw.id !== "string" || !raw.id || raw.id.length > 128 ||
+          /[.$#\[\]\/\x00-\x1f\x7f]/.test(raw.id) || seen.has(raw.id)) invalid();
+      seen.add(raw.id);
+      if (name === "sessions") {
+        if (!["done","active"].includes(raw.status) || !Number.isFinite(raw.startedAt) ||
+            (raw.entries != null && typeof raw.entries !== "object")) invalid();
+        for (const e of toArray(raw.entries)) {
+          if (!e || typeof e.exerciseId !== "string" || (e.sets != null && typeof e.sets !== "object")) invalid();
+          for (const set of toArray(e.sets)) {
+            if (!set || typeof set !== "object" || [set.weight, set.reps].some(v => v != null && !Number.isFinite(v))) invalid();
+          }
+        }
+      } else if (typeof raw.name !== "string") invalid();
+      if (name === "programs" && ((raw.items != null && typeof raw.items !== "object") ||
+          toArray(raw.items).some(it => !it || typeof it.exerciseId !== "string"))) invalid();
+      items.push([name, normalizeDoc(name, raw)]);
     }
   }
-  bulkSave(items).catch(console.error);
-  if (data.settings && typeof data.settings === "object") {
-    // принимаем только известные поля настроек (старые резервные копии могли содержать лишнее)
-    const patch = {};
-    for (const k of Object.keys(DEFAULT_SETTINGS)) if (k in data.settings) patch[k] = data.settings[k];
-    updateSettings(patch);
+  if (!items.length && !data.settings && !data.bodyweightLog) invalid();
+  return { items, data };
+}
+
+export async function importData(json, owner = getSpaceUser()) {
+  if (!owner || owner !== getSpaceUser()) throw new Error(t("settings.importInvalid"));
+  const { items, data } = readBackup(json);
+  if (navigator.onLine === false) throw new Error(t("app.offline"));
+  await keepCopy(owner, "before", exportData());
+  let count = 0;
+  for (const [name, obj] of items) {
+    if (owner !== getSpaceUser()) throw new Error("Account changed");
+    if (state[name].some(x => x.id === obj.id) || (obj.status === "active" && activeSession())) continue;
+    if (await guardedWrite(owner, name, obj.id, obj, current => current == null)) {
+      if (!state[name].some(x => x.id === obj.id)) state[name].push(obj);
+      count++;
+    }
   }
+  if (owner !== getSpaceUser()) throw new Error("Account changed");
   if (Array.isArray(data.bodyweightLog) && data.bodyweightLog.length) {
-    const log = data.bodyweightLog.filter(x => x && x.weight > 0 && x.t > 0).sort((a, b) => a.t - b.t);
-    if (log.length) {
-      state.bodyweightLog = log;
-      const cu = getSpaceUser();
-      if (cu) { lsSetUser(cu, "bodyweight", JSON.stringify(log)); saveDoc("meta", { id: "bodyweight", items: log }).catch(console.error); }
+    const valid = data.bodyweightLog.filter(x => Number.isFinite(x?.weight) && x.weight > 0 && Number.isFinite(x.t));
+    const byTime = new Map([...valid, ...state.bodyweightLog].map(x => [x.t, x]));
+    if (byTime.size > state.bodyweightLog.length) {
+      const log = [...byTime.values()].sort((a,b) => a.t - b.t);
+      const saved = await guardedWrite(owner, "meta", "bodyweight", {id:"bodyweight",items:log},
+        current => toArray(current?.items).every(x => byTime.get(x.t)?.weight === x.weight));
+      if (saved) state.bodyweightLog = log;
     }
   }
-  emit();
-  return items.length;
+  if (owner === getSpaceUser()) emit();
+  return count;
 }
 
 /** Удаление всех данных приложения (только своей ветки). */

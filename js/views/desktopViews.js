@@ -1,13 +1,14 @@
+import { editHistory, recoveryButton } from "./recovery.js";
 // Полноценный десктоп-режим (≥1024px) для «офисных» сценариев
 // Токены, плотности, компоненты и раскладки 1:1 по референс-концепту
 import {
   state, saveProgram, deleteProgram, saveExercise, getExercise, getProgram,
-  deleteSession, saveSession,
+  exportData,
   activeSession, updateSettings, logBodyweight, deleteAccount, logoutProfile, uid,
   COMMON_LIBRARY_EXERCISES
 } from "../store.js";
 import { h, clear, icon, toast, showUndoSnackbar, sheet, confirmDialog, fmtRest, haptic } from "../ui.js";
-import { isCounted, MAX_E1RM_REPS, convertWeight, entryVolume, entryE1rm, epley, effectiveWeightKg, sessionStats } from "../metrics.js";
+import { liSeries, isCounted, MAX_E1RM_REPS, convertWeight, entryVolume, entryE1rm, epley, effectiveWeightKg, sessionStats } from "../metrics.js";
 import { t, getLang, isEn, MONTHS, tMuscle } from "../i18n.js";
 import { sharedState } from "../shell.js";
 import { ensureExerciseInStore, PROGRAM_TEMPLATES } from "./programs.js";
@@ -55,6 +56,10 @@ export function renderDesktopPrograms() {
 
   let editingProgram = null;
   let isDirty = false;
+  container.hasEdits = () => isDirty;
+  container.canLeave = () => !isDirty || window.confirm(isEn()
+    ? "Discard unsaved changes? Cancel to stay and save."
+    : "Отбросить несохранённые изменения? Нажмите «Отмена», чтобы остаться и сохранить их.");
 
   function loadProgramForEdit(progId) {
     if (progId === "new") {
@@ -92,6 +97,7 @@ export function renderDesktopPrograms() {
   }
 
   function startNewProgram() {
+    if (!container.canLeave()) return;
     sharedState.selectedProgramId = "new";
     loadProgramForEdit("new");
     renderMasterList();
@@ -126,10 +132,7 @@ export function renderDesktopPrograms() {
         type: "button",
         class: "pCard" + (isSel ? " sel" : ""),
         onclick: () => {
-          if (p.id === sharedState.selectedProgramId) return;
-          sharedState.selectedProgramId = p.id;
-          renderMasterList();
-          loadProgramForEdit(p.id);
+          container.selectProgram(p.id);
         }
       },
         h("b", {}, p.name),
@@ -261,7 +264,7 @@ export function renderDesktopPrograms() {
         panelContainer.append(buildExercisesPanel(p, () => {
           isDirty = true;
           updateStatus();
-          edMeta.textContent = `≈ ${estMin} мин · ${p.items.length} упр. · ${p.items.reduce((acc, it) => acc + (it.sets || 3), 0)} сетов · пересчитывается автоматически`;
+          edMeta.textContent = `≈ ${Math.round(p.items.reduce((n,x) => n + (x.sets || 3) * 3.5 + 1.5, 0))} мин · ${p.items.length} упр. · ${p.items.reduce((acc, it) => acc + (it.sets || 3), 0)} сетов · пересчитывается автоматически`;
           tabExercises.textContent = isEn() ? `Exercises ${p.items.length}` : `Упражнения ${p.items.length}`;
         }));
       } else if (sharedState.programEditorTab === "balance") {
@@ -271,7 +274,8 @@ export function renderDesktopPrograms() {
           p.items = newItems;
           isDirty = true;
           updateStatus();
-          switchTab("exercises");
+          sharedState.programEditorTab = "exercises";
+          renderEditor();
           renderMasterList();
         }));
       }
@@ -285,7 +289,8 @@ export function renderDesktopPrograms() {
       class: "btnP",
       style: "flex:1;justify-content:center",
       onclick: () => {
-        saveProgram(p);
+        saveProgram(structuredClone(p));
+        sharedState.selectedProgramId = p.id;
         isDirty = false;
         updateStatus();
         haptic("success");
@@ -307,8 +312,13 @@ export function renderDesktopPrograms() {
   container.append(topbar, cols);
 
   // Слушатель кастомного события палитры
-  const onNewProg = () => startNewProgram();
-  window.addEventListener("desktop-create-program", onNewProg);
+  container.selectProgram = id => {
+    if (id === "new") return startNewProgram();
+    if (id === sharedState.selectedProgramId || !container.canLeave()) return;
+    sharedState.selectedProgramId = id;
+    loadProgramForEdit(id);
+    renderMasterList();
+  };
 
   return container;
 }
@@ -316,6 +326,15 @@ export function renderDesktopPrograms() {
 function buildExercisesPanel(program, onDirty) {
   const panel = h("div", { class: "edPanel on" });
   const items = program.items || [];
+  let dragging = null;
+  function move(from, to) {
+    if (from === to || to < 0 || to >= items.length) return;
+    items.splice(to, 0, items.splice(from, 1)[0]);
+    onDirty();
+    const next = buildExercisesPanel(program, onDirty);
+    panel.replaceWith(next);
+    next.querySelectorAll(".drag")[to].focus();
+  }
 
   items.forEach((it, idx) => {
     it._key = it._key || uid();
@@ -325,9 +344,39 @@ function buildExercisesPanel(program, onDirty) {
     const row = h("div", { class: "exRow" + (isOpen ? " open" : "") });
 
     // Drag handle
-    const dragSpan = h("span", { class: "drag" },
-      createDotsSvg()
-    );
+    const label = isEn() ? "Move with ↑ or ↓ or drag" : "Переместить стрелками ↑ ↓ или перетащить";
+    const dragSpan = h("button", {
+      type: "button", class: "drag", draggable: "true", title: label,
+      "aria-label": label + " · " + ex.name + " (" + (idx + 1) + ")",
+      onkeydown: e => {
+        if (!["ArrowUp", "ArrowDown"].includes(e.key)) return;
+        e.preventDefault();
+        move(idx, idx + (e.key === "ArrowUp" ? -1 : 1));
+      },
+      ondragstart: e => {
+        dragging = idx;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(idx));
+      },
+      ondragend: () => {
+        dragging = null;
+        panel.querySelectorAll(".dropTarget").forEach(el => el.classList.remove("dropTarget"));
+      }
+    }, createDotsSvg());
+    row.addEventListener("dragover", e => {
+      if (dragging === null || dragging === idx) return;
+      e.preventDefault();
+      row.classList.add("dropTarget");
+    });
+    row.addEventListener("dragleave", e => {
+      if (!row.contains(e.relatedTarget)) row.classList.remove("dropTarget");
+    });
+    row.addEventListener("drop", e => {
+      if (dragging === null) return;
+      e.preventDefault();
+      move(dragging, idx);
+      dragging = null;
+    });
 
     // Index
     const idxBadge = h("span", { class: "idx" }, String(idx + 1));
@@ -357,7 +406,7 @@ function buildExercisesPanel(program, onDirty) {
           row.classList.add("open");
         }
       }
-    }, dragSpan, idxBadge, exNameBox, sumSpan, chevSvg);
+    }, idxBadge, exNameBox, sumSpan, chevSvg);
 
     // Body (2-column grid)
     const bodyBox = h("div", { class: "exBody" });
@@ -489,7 +538,7 @@ function buildExercisesPanel(program, onDirty) {
     const actsBox = h("div", { class: "exActs" }, duplicateBtn, removeBtn);
 
     bodyBox.append(setsField, repsField, restField, noteInput, actsBox);
-    row.append(headBtn, bodyBox);
+    row.append(h("div", {class:"exHeading"}, dragSpan, headBtn), bodyBox);
     panel.append(row);
   });
 
@@ -826,7 +875,7 @@ export function renderDesktopProgress() {
   // Load Index Card (span 8)
   const cardLoad = h("div", { class: "card sp8" },
     h("h4", {}, t("progress.loadIndex") || "Индекс нагрузки · база = 100"),
-    createLoadIndexSvg(doneSessions)
+    createLoadIndexSvg(doneSessions, filteredSessions)
   );
 
   // Muscle Balance Card (span 4)
@@ -1101,8 +1150,8 @@ export function renderDesktopHistory() {
 
   // Правая колонка: Деталь тренировки
   function renderDetail(session) {
-    const requestDelete = () => confirmAction(t("history.deleteWorkoutConfirm"), () => {
-      deleteSession(session.id);
+    const requestDelete = () => confirmAction(t("history.deleteWorkoutConfirm"), async () => {
+      if (!await editHistory(session)) return;
       sharedState.selectedHistoryId = null;
       toast(isEn() ? "Workout deleted" : "Тренировка удалена");
       container.replaceWith(renderDesktopHistory());
@@ -1114,12 +1163,12 @@ export function renderDesktopHistory() {
     }
 
     const prog = getProgram(session.programId);
-    const progName = session.name || prog?.name || (isEn() ? "Workout" : "Тренировка");
+    const progName = session.programName || session.name || prog?.name || (isEn() ? "Workout" : "Тренировка");
     const dt = new Date(session.startedAt || 0);
     const dateFull = `${dt.getDate()} ${getMonthName(dt.getMonth())} ${dt.getFullYear()}, ${fmtTime(dt)}`;
 
     // Top row
-    const headRow = h("div", { style: "display:flex;gap:10px;align-items:center" },
+    const headRow = h("div", { class:"detail-heading", style: "display:flex;gap:10px;align-items:center" },
       h("b", { style: "font-size:17px" }, dateFull),
       h("span", { class: "tag" }, progName),
       h("span", { class: "spacer" }),
@@ -1157,18 +1206,19 @@ export function renderDesktopHistory() {
     const durMin = session.durationMin || Math.round((session.finishedAt - session.startedAt) / 60000) || 45;
     const durStr = durMin >= 60 ? `${Math.floor(durMin / 60)} ч ${durMin % 60} мин` : `${durMin} мин`;
 
+    const index = loadPoints(doneSessions).find(p => p.session.id === session.id)?.li;
     const miniKpi = h("div", { class: "miniKpi" },
       h("div", {}, h("span", {}, isEn() ? "Volume" : "Объём"), h("b", {}, `${formatNumber(Math.round(sVol))} кг`)),
       h("div", {}, h("span", {}, isEn() ? "Time" : "Время"), h("b", {}, durStr)),
       h("div", {}, h("span", {}, isEn() ? "Sets" : "Сетов"), h("b", {}, String(sSets))),
-      h("div", {}, h("span", {}, isEn() ? "Index" : "Индекс"), h("b", {}, "100"))
+      h("div", {}, h("span", {}, isEn() ? "Index" : "Индекс"), h("b", {}, index == null ? "—" : String(Math.round(index))))
     );
 
     rightCard.append(headRow, miniKpi);
 
     // Таблица сетов по упражнениям
     (session.entries || []).forEach(entry => {
-      const ex = getExercise(entry.exerciseId) || { name: entry.name || "Упражнение", muscleGroup: entry.muscleGroup || "" };
+      const ex = getExercise(entry.exerciseId) || { name: entry.exerciseName || entry.name || "Упражнение", muscleGroup: entry.muscleGroup || "" };
       let bestW = 0, bestR = 0;
       (entry.sets || []).forEach(st => {
         if (isCounted(st) && addedKg(st, entry) > bestW) {
@@ -1248,14 +1298,14 @@ function openEditWorkoutDrawer(session, onSaved) {
       type: "button",
       class: "btnP",
       style: "justify-content:center",
-      onclick: () => {
+      onclick: async () => {
         const durationMin = Math.round(Number(durInput.value));
         if (!Number.isFinite(durationMin) || durationMin < 1) {
           durInput.focus();
           return;
         }
-        saveSession({ ...session, note: noteInput.value.trim(), durationMin,
-          finishedAt: durationMin === session.durationMin ? session.finishedAt : session.startedAt + durationMin * 60000 });
+        if (!await editHistory(session, { ...session, note: noteInput.value.trim(), durationMin,
+          finishedAt: durationMin === session.durationMin ? session.finishedAt : session.startedAt + durationMin * 60000 })) return;
         toast(isEn() ? "Workout updated" : "Тренировка обновлена");
         sh.close();
         if (onSaved) onSaved();
@@ -1482,11 +1532,11 @@ export function renderDesktopExercises() {
     });
 
     // Header
-    const headRow = h("div", { style: "display:flex;gap:10px;align-items:center" },
+    const headRow = h("div", { class:"detail-heading", style: "display:flex;gap:10px;align-items:center" },
       h("b", { style: "font-size:19px" }, exercise.name),
       h("span", { class: "tag" }, exercise.muscleGroup),
       h("span", { class: "spacer" }),
-      prWeight > 0 ? h("span", { class: "tag", style: "background:var(--ink);color:#fff" }, `PR ${prWeight} кг × ${prReps}`) : null
+      prWeight > 0 ? h("span", { class: "tag", style: "background:var(--ink);color:var(--sheet)" }, `PR ${prWeight} кг × ${prReps}`) : null
     );
 
     // SVG Chart e1RM
@@ -1526,12 +1576,12 @@ export function renderDesktopExercises() {
     const paramsTitle = h("h4", { style: "margin-top:14px" }, t("exercises.parameters") || "Параметры");
     const equipRow = h("div", { class: "tblRow" },
       h("span", {}, t("exercises.equipment") || "Оборудование"),
-      h("b", {}, exercise.equipment || (isEn() ? "dumbbells" : "гантели")),
+      h("b", {}, exercise.equipment || "—"),
       h("span", {})
     );
     const restRow = h("div", { class: "tblRow" },
       h("span", {}, t("exercises.defaultRest") || "Отдых по умолчанию"),
-      h("b", {}, fmtRest(exercise.restSec || 90)),
+      h("b", {}, fmtRest(exercise.defaultRestSec ?? state.settings.restSec ?? 210)),
       h("span", {})
     );
 
@@ -1610,7 +1660,7 @@ function openAddToProgramModal(exercise) {
             muscleGroup: exercise.muscleGroup,
             sets: 3,
             targetReps: "8-10",
-            restSec: exercise.restSec || 90,
+            restSec: exercise.defaultRestSec ?? state.settings.restSec ?? 210,
             note: "",
             _key: uid()
           });
@@ -1864,21 +1914,13 @@ export function renderDesktopSettings() {
     type: "button",
     class: "btnGhost",
     onclick: () => {
-      const data = {
-        programs: state.programs,
-        exercises: state.exercises,
-        sessions: state.sessions,
-        settings: state.settings,
-        bodyweightLog: state.bodyweightLog,
-        exportedAt: new Date().toISOString()
-      };
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const blob = new Blob([exportData()], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = `fitness-backup-${new Date().toISOString().split("T")[0]}.json`;
       a.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       toast(isEn() ? "JSON backup downloaded" : "Резервная копия скачана");
     }
   }, isEn() ? "Export JSON" : "Экспорт JSON");
@@ -1890,7 +1932,7 @@ export function renderDesktopSettings() {
     ),
     exportJsonBtn
   );
-  secData.append(rowData);
+  secData.append(rowData, h("div", { class:"row" }, recoveryButton("btnGhost")));
 
   // Group 5: Приложение (App)
   const secApp = h("div", { class: "grp", id: "sec-app" });
@@ -1909,7 +1951,7 @@ export function renderDesktopSettings() {
 
   const rowApp = h("div", { class: "row" },
     h("span", { class: "lab" },
-      h("b", {}, isEn() ? "Fitness App Desktop v75" : "Приложение «Тренировки» Desktop v75"),
+      h("b", {}, isEn() ? "Fitness App Desktop 1.1" : "Приложение «Тренировки» Desktop 1.1"),
       h("span", {}, isEn() ? "Progressive Web App" : "PWA Офлайн + Облачная синхронизация")
     ),
     clearCacheBtn
@@ -2015,69 +2057,30 @@ function createSvgEl(tag, attrs = {}) {
   return el;
 }
 
-function createLoadIndexSvg(sessions) {
+function loadPoints(sessions) {
+  const groups = new Map();
+  for (const session of sessions) {
+    if (!groups.has(session.programId)) groups.set(session.programId, []);
+    groups.get(session.programId).push(session);
+  }
+  return [...groups].flatMap(([id, group]) => liSeries(group, getProgram(id)?.baselineSessionId))
+    .sort((a,b) => a.session.startedAt - b.session.startedAt);
+}
+
+function createLoadIndexSvg(sessions, filtered) {
   const wrap = h("div", { class: "load-index-chart-wrap", style: "display:flex;flex-direction:column;gap:6px;width:100%;position:relative;" });
   const W = 640, H = 180, pl = 36, pr = 16, pt = 16, pb = 26;
 
-  // 1. Расчёт объёмов по 8 последним неделям
-  const now = new Date();
-  const dow = (now.getDay() + 6) % 7;
-  const currMon = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dow);
-
-  const weeks = [];
-  for (let w = 7; w >= 0; w--) {
-    const wStart = new Date(currMon);
-    wStart.setDate(currMon.getDate() - w * 7);
-    const wEnd = new Date(wStart);
-    wEnd.setDate(wStart.getDate() + 7);
-    weeks.push({
-      wStart,
-      wEnd,
-      label: `${wStart.getDate()} ${getMonthName(wStart.getMonth())}`,
-      volume: 0,
-      count: 0
-    });
-  }
-
-  (sessions || []).forEach(s => {
-    const t = s.endedAt || s.startedAt;
-    if (!t) return;
-    const st = sessionStats(s);
-    for (const w of weeks) {
-      if (t >= w.wStart.getTime() && t < w.wEnd.getTime()) {
-        w.volume += (st.volume || 0);
-        w.count++;
-        break;
-      }
-    }
-  });
-
-  const activeWeeks = weeks.filter(w => w.volume > 0);
-  const avgWeeklyVol = activeWeeks.length > 0
-    ? activeWeeks.reduce((acc, w) => acc + w.volume, 0) / activeWeeks.length
-    : 1000;
-
-  const points = weeks.map((w, idx) => {
-    let li = 100;
-    if (w.volume > 0 && avgWeeklyVol > 0) {
-      li = Math.round((w.volume / avgWeeklyVol) * 100);
-    } else if (w.volume === 0) {
-      li = activeWeeks.length > 0 ? 40 : 100;
-    }
-    li = Math.max(30, Math.min(200, li));
-    return {
-      idx,
-      label: w.label,
-      fullLabel: `${w.label} – ${w.wEnd.getDate()} ${getMonthName(w.wEnd.getMonth())}`,
-      volume: Math.round(w.volume),
-      count: w.count,
-      li
-    };
-  });
-
-  const minLi = 20;
-  const maxLi = 200;
-  const getX = i => pl + (i * (W - pl - pr)) / (points.length - 1);
+  const included = new Set(filtered.map(s => s.id));
+  const points = loadPoints(sessions).filter(p => included.has(p.session.id)).map(({session,li,stats},idx) => ({
+    idx, li: Math.round(li), volume: Math.round(stats.volume),
+    label: new Date(session.startedAt).toLocaleDateString(isEn() ? "en-US" : "ru-RU", {day:"numeric",month:"short"}),
+    program: session.programName || ""
+  }));
+  if (!points.length) return h("p", {class:"sub"}, isEn() ? "No comparable sessions yet" : "Пока нет сравнимых тренировок");
+  const minLi = 0;
+  const maxLi = Math.max(120, ...points.map(p => p.li)) * 1.1;
+  const getX = i => points.length === 1 ? W / 2 : pl + (i * (W - pl - pr)) / (points.length - 1);
   const getY = val => pt + (1 - (val - minLi) / (maxLi - minLi)) * (H - pt - pb);
 
   const svg = createSvgEl("svg", {
@@ -2151,14 +2154,8 @@ function createLoadIndexSvg(sessions) {
     activeDot.setAttribute("cx", String(getX(p.idx)));
     activeDot.setAttribute("cy", String(getY(p.li)));
 
-    const statusNote = p.li >= 130
-      ? (isEn() ? "High Load" : "Высокая нагрузка")
-      : p.li >= 80
-      ? (isEn() ? "Optimal" : "Оптимально")
-      : (isEn() ? "Recovery" : "Восстановление");
-
-    midLabel.textContent = `${p.fullLabel} · ${p.volume.toLocaleString(isEn() ? "en-US" : "ru-RU")} кг (${p.count} ${isEn() ? "wkts" : "трен."})`;
-    rightLabel.textContent = `${isEn() ? "Index" : "Индекс"}: ${p.li} · ${statusNote}`;
+    midLabel.textContent = [p.label, p.program, p.volume.toLocaleString() + (isEn() ? " kg" : " кг")].filter(Boolean).join(" · ");
+    rightLabel.textContent = (isEn() ? "Index " : "Индекс ") + p.li;
   };
 
   updateSelection(lastPt);

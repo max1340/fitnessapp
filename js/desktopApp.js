@@ -44,6 +44,10 @@ function updateNavHighlight(routeId) {
 
 function renderRoute(routeId, force = false) {
   if (currentRoute === routeId && !force) return;
+  if (!force && viewContainer.firstElementChild?.canLeave?.() === false) {
+    history.replaceState(null, "", "#/" + currentRoute);
+    return;
+  }
   currentRoute = routeId;
 
   if (location.hash !== "#/" + routeId) {
@@ -225,6 +229,11 @@ async function bootDesktop() {
     }
   });
 
+  window.addEventListener("beforeunload", e => {
+    if (!viewContainer.firstElementChild?.hasEdits?.()) return;
+    e.preventDefault();
+    e.returnValue = true;
+  });
   window.addEventListener("hashchange", () => {
     renderRoute(getActiveRouteId());
   });
@@ -259,13 +268,13 @@ async function bootDesktop() {
     renderRoute(getActiveRouteId(), true);
   } else {
     // Если пользователь не вошёл, перенаправляем на главную страницу для входа
-    location.replace("./");
+    location.replace("./?login=1" + location.hash);
   }
 
   onAuthChange(async u => {
     if (!u) {
-      location.replace("./");
-    } else {
+      location.replace("./?login=1" + location.hash);
+    } else if (state.user?.uid !== u.uid) {
       activateUserSession(u);
       await init();
       updateUserInfo();

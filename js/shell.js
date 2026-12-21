@@ -330,7 +330,7 @@ export function updateLiveStrip() {
     ? " — workout log available only on mobile"
     : " — журнал тренировки доступен только на мобильном";
 
-  liveStripEl.innerHTML = `<i></i>${noticeText}<b>${infoMain}</b>${suffix}`;
+  liveStripEl.replaceChildren(h("i"), noticeText, h("b", {}, infoMain), suffix);
   liveStripEl.style.display = "flex";
 }
 
