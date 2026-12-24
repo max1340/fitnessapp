@@ -3,6 +3,7 @@ import { state, getSession, getExercise, getProgram, saveProgram, saveSession, d
 import { elapsedSec, trackedSets, sessionStats, loadIndex, pickBaseline, compareWithPrevious, personalRecords, formatNum, fromKg, byStart } from "../metrics.js";
 import { entryCard, checkSetPR } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
+import { homeRecapCard } from "./recap.js";
 import { startRest, stopRest, pauseRest, resumeRest } from "../timer.js";
 import { renderBodyMap, ZONES, mapMuscleToZones } from "../bodyMap.js";
 import { t, tMuscle, isEn } from "../i18n.js";
@@ -612,6 +613,44 @@ function renderShareCanvas(canvas, session, meta, theme = "dark", ratio = "9:16"
   }
 }
 
+/* ---------- Отправка картинки: системный шаринг → буфер обмена → файл ---------- */
+const canvasBlob = canvas => new Promise(res => canvas.toBlob(res, "image/png"));
+
+export async function downloadImage(canvas, fileName) {
+  const blob = await canvasBlob(canvas);
+  if (!blob) return;
+  const url = URL.createObjectURL(blob);
+  const a = h("a", { href: url, download: fileName });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  haptic("success");
+  toast(t("workout.shareDownloaded"));
+}
+
+export async function shareImage(canvas, fileName, title) {
+  const blob = await canvasBlob(canvas);
+  if (!blob) return;
+  const file = new File([blob], fileName, { type: "image/png" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title });
+      haptic("success");
+      return;
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+    }
+  }
+  if (navigator.clipboard && window.ClipboardItem) {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      haptic("success");
+      toast(t("workout.shareCopied"));
+      return;
+    } catch { /* fallback to download */ }
+  }
+  await downloadImage(canvas, fileName);
+}
+
 export function openShareCard(session, meta) {
   let cardTheme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
   let cardRatio = "9:16";
@@ -666,47 +705,14 @@ export function openShareCard(session, meta) {
 
   redraw();
 
-  const toBlob = () => new Promise(res => canvas.toBlob(res, "image/png"));
   const fileName = () => {
     const d = new Date(session.startedAt).toISOString().slice(0, 10);
     const r = cardRatio.replace(":", "x");
     return `workout-${d}-${r}.png`;
   };
 
-  const downloadPng = async () => {
-    const blob = await toBlob();
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
-    const a = h("a", { href: url, download: fileName() });
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-    haptic("success");
-    toast(t("workout.shareDownloaded"));
-  };
-
-  const sharePng = async () => {
-    const blob = await toBlob();
-    if (!blob) return;
-    const file = new File([blob], fileName(), { type: "image/png" });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: session.programName || t("app.name") });
-        haptic("success");
-        return;
-      } catch (e) {
-        if (e && e.name === "AbortError") return;
-      }
-    }
-    if (navigator.clipboard && window.ClipboardItem) {
-      try {
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-        haptic("success");
-        toast(t("workout.shareCopied"));
-        return;
-      } catch { /* fallback to download */ }
-    }
-    await downloadPng();
-  };
+  const downloadPng = () => downloadImage(canvas, fileName());
+  const sharePng = () => shareImage(canvas, fileName(), session.programName || t("app.name"));
 
   sheet(h("div", { class: "stack", style: "gap:12px" },
     h("div", { class: "share-controls" },
@@ -1240,6 +1246,9 @@ export function mount(root) {
     if (slimBanner) {
       view.append(slimBanner);
     }
+
+    const recap = act ? null : homeRecapCard();
+    if (recap) view.append(recap);
 
     view.append(
       h("section", { class: "panel home-selector-card" },
