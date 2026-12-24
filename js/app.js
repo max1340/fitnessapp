@@ -1,4 +1,6 @@
-import { h, clear, icon, closeTopSheet, showUndoSnackbar, sheet, toast } from "./ui.js";
+import { h, clear, icon, showUndoSnackbar, sheet, toast } from "./ui.js";
+// Новые экспорты берём через пространство имён: при смешанных версиях из кэша отсутствие имени не сломает загрузку.
+import * as ui from "./ui.js";
 import { init, subscribe, state, activateUserSession, clearSession, pendingCount, activeSession, flushOfflineQueue, onQueueChange } from "./store.js";
 import { startRest } from "./timer.js";
 import { waitForInitialAuth, onAuthChange } from "./auth.js";
@@ -125,6 +127,7 @@ function route({ force = false } = {}) {
     clearTimeout(enterTimer); enterTimer = setTimeout(() => main.classList.remove("enter"), 700);
   }
   current = r.view.mount(main) || {};
+  shownData = dataSignature();
   if (preserveScroll) {
     window.scrollTo(0, prevWinY);
   } else {
@@ -138,6 +141,25 @@ function route({ force = false } = {}) {
     a.classList.toggle("active", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
+}
+
+// Отпечаток данных, по которым нарисован экран. Ответ сервера, совпадающий с кэшем, не должен
+// перерисовывать всё заново (после открытия это выглядело как вспышка).
+let shownData = "";
+const canonical = v => {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (!v || typeof v !== "object") return v;
+  // RTDB не хранит null и пустые коллекции и не сохраняет порядок ключей
+  return Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])
+    .filter(([, x]) => x != null && !(typeof x === "object" && !Object.keys(x).length)));
+};
+const byId = list => [...list].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+function dataSignature() {
+  const { user, loaded, settings, bodyweightLog, exercises, programs, sessions } = state;
+  return JSON.stringify(canonical({
+    user, loaded, settings, bodyweightLog,
+    exercises: byId(exercises), programs: byId(programs), sessions: byId(sessions)
+  }));
 }
 
 let prevQueueCount = 0;
@@ -370,8 +392,7 @@ async function boot() {
   initHotkeys();
   document.getElementById("settings-btn").addEventListener("click", openSettings);
   document.addEventListener("keydown", e => {
-    if (e.key === "Escape") {
-      closeTopSheet();
+    if (e.key === "Escape") { // листы закрывает ui.js
       const cp = document.querySelector(".cmd-palette-backdrop");
       if (cp) cp.remove();
       return;
@@ -390,7 +411,13 @@ async function boot() {
       document.activeElement.tagName === "TEXTAREA" ||
       document.activeElement.isContentEditable
     );
-    if (!isTyping && currentId === "workout") {
+    // Под открытым листом или палитрой горячие клавиши молчат; Ctrl+R и т.п. — дело браузера.
+    const blocked = e.ctrlKey || e.metaKey || e.altKey || ui.hasOverlay?.() ||
+      document.querySelector(".cmd-palette-backdrop, .hotkeys-modal-backdrop");
+    // Enter на кнопке, ссылке и т.п. нажимает именно её.
+    const onControl = e.key === "Enter" && (e.repeat ||
+      e.target.closest?.("button, a[href], select, summary, label, [role=button], [tabindex]"));
+    if (!isTyping && !blocked && !onControl && currentId === "workout") {
       const activeWork = activeSession();
       if (activeWork) {
         if (e.key.toLowerCase() === "j") {
@@ -423,7 +450,7 @@ async function boot() {
     const curIface = getInterfaceMode();
     if (curIface !== prevIface) {
       prevIface = curIface;
-      checkShellSwitch(true);
+      checkShellSwitch(); // перестраиваем экран, только если оболочка действительно сменилась
     }
     if (isDesktop()) {
       updateLiveStrip();
@@ -443,6 +470,11 @@ async function boot() {
       return;
     }
     if (!first && state.user && !isDesktop() && current && current.update) {
+      const data = dataSignature();
+      if (data === shownData) return;
+      // экран может пропустить обновление, пока в нём фокус, — тогда не считаем данные показанными
+      shownData = main.contains(document.activeElement) ? "" : data;
+      main.classList.remove("enter"); // новые узлы не должны заново проигрывать появление
       // не перерисовываем под руками, пока пользователь вводит текст в поле этого экрана
       current.update();
     }
@@ -509,40 +541,35 @@ boot().catch(e => {
 });
 
 if ("serviceWorker" in navigator) {
-  let refreshing = false;
-  const hadController = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (hadController && !refreshing) { refreshing = true; location.reload(); }
+  const sw = navigator.serviceWorker;
+  let controlled = !!sw.controller, requested = false, reloading = false;
+  const reload = () => { if (!reloading) { reloading = true; location.reload(); } };
+  const offerUpdate = apply => showUndoSnackbar(t("app.updateAvailable"), t("app.updateBtn"), apply, 0);
+
+  // Страница перезагружается только после нажатия кнопки. Новая версия сама вступает в силу при
+  // следующем холодном запуске, когда закрыты все вкладки.
+  sw.addEventListener("controllerchange", () => {
+    if (requested) reload();
+    else if (controlled) offerUpdate(reload); // обновление применила другая вкладка
+    controlled = true;
   });
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").then(reg => {
-      const notifyUpdate = () => {
-        showUndoSnackbar(
-          t("app.updateAvailable"),
-          t("app.updateBtn"),
-          () => {
-            if (reg.waiting) {
-              reg.waiting.postMessage({ type: "SKIP_WAITING" });
-            }
-          },
-          0
-        );
-      };
-
-      if (reg.waiting) {
-        notifyUpdate();
-        return;
-      }
-      reg.addEventListener("updatefound", () => {
-        const newWorker = reg.installing;
-        if (newWorker) {
-          newWorker.addEventListener("statechange", () => {
-            if (newWorker.state === "installed" && navigator.serviceWorker.controller) {
-              notifyUpdate();
-            }
-          });
-        }
+    sw.register("./sw.js").then(reg => {
+      const offerWaiting = () => offerUpdate(() => {
+        if (!reg.waiting) return reload();
+        requested = true;
+        reg.waiting.postMessage({ type: "SKIP_WAITING" });
+        // Прежний воркер может держать незавершённое событие (таймер отдыха в v76). Если смена
+        // затянулась, не перезагружаем внезапно позже, а предлагаем ещё раз.
+        setTimeout(() => { if (!reloading) { requested = false; offerWaiting(); } }, 10000);
       });
+      const watch = worker => worker?.addEventListener("statechange", () => {
+        if (worker.state === "installed" && reg.active) offerWaiting();
+      });
+
+      if (reg.waiting && reg.active) offerWaiting();
+      watch(reg.installing);
+      reg.addEventListener("updatefound", () => watch(reg.installing));
     }).catch(e => console.warn("SW:", e));
   });
 }
