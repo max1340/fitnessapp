@@ -18,6 +18,8 @@ registerHooks({ resolve(spec, ctx, next) {
 }});
 
 const store = await import("../js/store.js");
+// Язык задан явно: по умолчанию он берётся из системы, а тексты ниже русские.
+store.DEFAULT_SETTINGS.lang = "ru";
 const db = await import("../js/db.js");
 const metrics = await import("../js/metrics.js");
 const backups = await import("../js/backups.js");

@@ -2,6 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { computeRecap, availableRecapYears, recapSeason, comparisonFor, pickTitle } from "../js/recap.js";
+import { setLang } from "../js/i18n.js";
+
+setLang("ru"); // иначе язык берётся из системы, и на английской машине группы мышц переводятся
 
 const at = (y, m, d, h = 19) => new Date(y, m - 1, d, h, 0).getTime();
 const set = (weight, reps, extra = {}) => ({ weight, reps, done: true, isWarmup: false, ...extra });
