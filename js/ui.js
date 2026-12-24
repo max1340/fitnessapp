@@ -146,6 +146,7 @@ const ICONS = {
   eye: "M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7zM12 15a3 3 0 100-6 3 3 0 000 6z",
   eyeOff: "M9.88 9.88a3 3 0 104.24 4.24M10.73 5.08A10.43 10.43 0 0112 5c7 0 10 7 10 7a13.16 13.16 0 01-1.67 2.68M6.61 6.61A13.526 13.526 0 002 12s3 7 10 7a9.74 9.74 0 005.39-1.61M2 2l20 20",
   lock: "M19 11H5a2 2 0 00-2 2v7a2 2 0 002 2h14a2 2 0 002-2v-7a2 2 0 00-2-2zM7 11V7a5 5 0 0110 0v4",
+  undo: "M9 14L4 9l5-5M4 9h11a5 5 0 010 10h-4",
   arrowLeft: "M19 12H5M12 19l-7-7 7-7",
   chevronDown: "M6 9l6 6 6-6",
   chevronRight: "M9 18l6-6-6-6",
@@ -175,6 +176,12 @@ function hideToast(el) {
   clearTimeout(toastTimer);
   el.hidden = true;
   if (pinned) pinned();
+}
+
+/** Убирает «Отменить», когда отменять уже нечего (например, редактор закрыт). */
+export function dismissUndo() {
+  const el = document.getElementById("toast");
+  if (el && !el.hidden && el.classList.contains("undo-toast")) hideToast(el);
 }
 
 export function toast(msg) {
@@ -431,7 +438,8 @@ export const fmtShortDate = ts => {
 };
 export function fmtRest(sec) {
   sec = Math.max(0, Math.round(sec));
-  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+  const two = n => String(n).padStart(2, "0"), min = Math.floor(sec / 60);
+  return min < 60 ? `${min}:${two(sec % 60)}` : `${Math.floor(min / 60)}:${two(min % 60)}:${two(sec % 60)}`;
 }
 export const fmtNum = v => (v === null || v === undefined || v === "" ? "" : (isEn() ? String(v).replace(",", ".") : String(v).replace(".", ",")));
 export function parseNum(str) {

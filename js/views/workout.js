@@ -1,12 +1,12 @@
 import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtNum, fmtRest, icon, debounce, enableDragSort, haptic, fmtRelativeDate, showUndoSnackbar } from "../ui.js";
-import { state, getSession, getExercise, getProgram, saveProgram, saveSession, deleteSession, activeSession, doneSessions, lastValues, stepFor, uid, unitLabel, warmupSymbol } from "../store.js";
-import { elapsedSec, trackedSets, sessionStats, loadIndex, pickBaseline, compareWithPrevious, personalRecords, formatNum, fromKg, byStart } from "../metrics.js";
+import { state, getSession, getExercise, getProgram, saveProgram, saveSession, deleteSession, activeSession, doneSessions, lastValues, stepFor, uid, unitLabel, userUnit, fmtWeight, warmupSymbol } from "../store.js";
+import { elapsedSec, finishInfo, trackedSets, sessionStats, loadIndex, pickBaseline, compareWithPrevious, personalRecords, formatNum, fromKg, byStart } from "../metrics.js";
 import { entryCard, checkSetPR } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
 import { homeRecapCard } from "./recap.js";
 import { startRest, stopRest, pauseRest, resumeRest } from "../timer.js";
 import { renderBodyMap, ZONES, mapMuscleToZones } from "../bodyMap.js";
-import { t, tMuscle, isEn } from "../i18n.js";
+import { t, tMuscle, isEn, plural } from "../i18n.js";
 import { isStandalone, promptPwaInstall, renderSlimInstallBanner } from "../pwa.js";
 
 /* ---------- Screen Wake Lock ---------- */
@@ -142,7 +142,7 @@ function fitText(ctx, text, maxW) {
 }
 
 function renderShareCanvas(canvas, session, meta, theme = "dark", ratio = "9:16") {
-  const { stats, li, cmp, prItems = [], mapItems = [] } = meta;
+  const { stats, li, cmp, hasPrevious = false, prItems = [], mapItems = [] } = meta;
   const pal = theme === "light"
     ? {
         bg: "#FFFFFF",
@@ -302,7 +302,7 @@ function renderShareCanvas(canvas, session, meta, theme = "dark", ratio = "9:16"
   ctx.textBaseline = "alphabetic";
   ctx.fillText(t("app.splashTitle").toUpperCase(), pad + 56, headY + 17);
 
-  const authorName = state.user?.displayName || "max_134";
+  const authorName = state.user?.displayName || "";
   ctx.fillStyle = pal.mut;
   ctx.font = font(500, 12);
   ctx.fillText(authorName, pad + 56, headY + 35);
@@ -317,14 +317,14 @@ function renderShareCanvas(canvas, session, meta, theme = "dark", ratio = "9:16"
   // 3. Сетка из 4 карточек ключевых метрик
   const statGap = 12;
   const statW = (innerW - statGap * 3) / 4;
-  const kg = unitLabel("kg");
+  const volUnit = userUnit();
 
   // Подготовка данных для 4 плашек
   // Карточка 1: Объём
-  const volVal = `${formatNum(stats.volume, 0)}`;
+  const volVal = formatNum(fromKg(stats.volume, volUnit), 0);
   const volSub = cmp !== null
     ? `${cmp > 0 ? "+" : ""}${formatNum(cmp, 0)}% ${isEn() ? "vs prev." : "к прошлой"}`
-    : (isEn() ? "first workout" : "первая тренировка");
+    : (hasPrevious ? "" : t("workout.sumBaselineFirst"));
 
   // Карточка 2: Время
   const durMin = session.durationMin || Math.max(1, Math.round(((session.finishedAt || Date.now()) - session.startedAt) / 60000)) || 0;
@@ -340,17 +340,17 @@ function renderShareCanvas(canvas, session, meta, theme = "dark", ratio = "9:16"
 
   // Карточка 3: Рабочих сетов
   const setsVal = String(totalWorkSets);
-  const exCount = session.entries ? session.entries.filter(e => trackedSets(e).length).length : 0;
+  const exCount = exRows.length;
   const setsSub = isEn()
     ? `${exCount} ${exCount === 1 ? "exercise" : "exercises"}`
-    : `${exCount} ${exCount >= 2 && exCount <= 4 ? "упражнения" : "упражнений"}`;
+    : `${exCount} ${plural(exCount, "упражнение", "упражнения", "упражнений")}`;
 
   // Карточка 4: Индекс нагрузки
-  const liVal = li ? formatNum(li.li, 0) : "100";
-  const liSub = li ? (isEn() ? "program base" : "база программы") : (isEn() ? "program base" : "база программы");
+  const liVal = li ? formatNum(li.li, 0) : "—";
+  const liSub = li ? (isEn() ? "100 = program base" : "100 — база") : t("workout.shareNoIndex");
 
   const statCards = [
-    { label: t("workout.sumVolume"), val: volVal, unit: ` ${kg}`, sub: volSub },
+    { label: t("workout.sumVolume"), val: volVal, unit: ` ${unitLabel(volUnit)}`, sub: volSub },
     { label: t("workout.sumTime"), val: timeVal, unit: "", sub: timeSub },
     { label: t("workout.shareWorkSets"), val: setsVal, unit: "", sub: setsSub },
     { label: t("workout.sumLoadIndex"), val: liVal, unit: "", sub: liSub }
@@ -403,7 +403,7 @@ function renderShareCanvas(canvas, session, meta, theme = "dark", ratio = "9:16"
   const mgCount = mapItems.length;
   const groupsText = isEn()
     ? `${mgCount} ${mgCount === 1 ? "muscle group" : "muscle groups"}`
-    : `${mgCount} ${mgCount >= 2 && mgCount <= 4 ? "мышечные группы" : "мышечных групп"}`;
+    : `${mgCount} ${plural(mgCount, "мышечная группа", "мышечные группы", "мышечных групп")}`;
   ctx.font = font(500, 12);
   ctx.textAlign = "right";
   ctx.fillText(groupsText, pad + innerW - 20, mapY + 26);
@@ -578,7 +578,7 @@ function renderShareCanvas(canvas, session, meta, theme = "dark", ratio = "9:16"
       ctx.textAlign = "right";
       const setsText = isEn()
         ? `${row.setsCount} ${row.setsCount === 1 ? "set" : "sets"}`
-        : `${row.setsCount} ${row.setsCount >= 2 && row.setsCount <= 4 ? "сета" : "сетов"}`;
+        : `${row.setsCount} ${plural(row.setsCount, "сет", "сета", "сетов")}`;
       const setsColRightX = valX - 146;
       ctx.fillText(setsText, setsColRightX, textY);
       ctx.textAlign = "left";
@@ -731,10 +731,15 @@ export function openShareCard(session, meta) {
 export function computeSummaryMeta(session) {
   const stats = sessionStats(session);
   const done = doneSessions(session.programId).sort(byStart);
-  const base = pickBaseline(done, getProgram(session.programId)?.baselineSessionId);
+  // У свободной тренировки нет программы, а значит, и базы для индекса; сравниваем её с последней,
+  // где были те же упражнения.
+  const base = session.programId ? pickBaseline(done, getProgram(session.programId)?.baselineSessionId) : null;
   const li = base ? loadIndex(session, base) : null;
-  const prev = done.filter(s => s.id !== session.id && s.startedAt < session.startedAt).pop();
-  const cmp = compareWithPrevious(session, prev);
+  const earlier = done.filter(s => s.id !== session.id && s.startedAt < session.startedAt).reverse();
+  const hasPrevious = earlier.length > 0;
+  const cmp = session.programId
+    ? compareWithPrevious(session, earlier[0])
+    : earlier.reduce((found, s) => found ?? compareWithPrevious(session, s), null);
 
   // Проверяем рекорды относительно всех тренировок до этой
   const priorDone = doneSessions().filter(s => s.id !== session.id && s.startedAt < session.startedAt);
@@ -773,7 +778,7 @@ export function computeSummaryMeta(session) {
   }
   const mapItems = [...sMuscles.values()].map(x => ({ ...x, exercises: [...x.exercises] }));
 
-  return { stats, base, li, cmp, prItems, mapItems };
+  return { stats, base, li, cmp, hasPrevious, prItems, mapItems };
 }
 
 export function openSessionShare(session) {
@@ -782,7 +787,7 @@ export function openSessionShare(session) {
 }
 
 export function showSummary(session, { onUndo } = {}) {
-  const { stats, base, li, cmp, prItems, mapItems } = computeSummaryMeta(session);
+  const { stats, base, li, cmp, hasPrevious, prItems, mapItems } = computeSummaryMeta(session);
 
   const program = getProgram(session.programId);
   const canSyncProgram = hasProgramChanged(session, program);
@@ -813,7 +818,6 @@ export function showSummary(session, { onUndo } = {}) {
       btn);
   })() : null;
 
-  const kg = unitLabel("kg");
   const sign = n => (n > 0 ? "+" : "") + formatNum(n, 1);
 
   // 1. Четыре сбалансированные карточки 2x2
@@ -828,6 +832,8 @@ export function showSummary(session, { onUndo } = {}) {
   if (cmp !== null) {
     vsPrevText = sign(cmp) + "%";
     if (cmp === 0) vsPrevSub = t("workout.sumNoChange");
+  } else if (hasPrevious) {
+    vsPrevSub = t("workout.sumNothingToCompare");
   } else {
     vsPrevText = t("workout.sumBaselineTitle");
     vsPrevSub = t("workout.sumBaselineFirst");
@@ -838,8 +844,8 @@ export function showSummary(session, { onUndo } = {}) {
   let sh;
   const sheetContent = h("div", { class: "stack" },
     h("div", { class: "summary-kpi-grid" },
-      kpiCard(t("workout.sumVolume"), `${formatNum(stats.volume, 0)} ${kg}`),
-      kpiCard(t("workout.sumBestE1rm"), stats.bestE1rm ? `${formatNum(stats.bestE1rm, 1)} ${kg}` : "—"),
+      kpiCard(t("workout.sumVolume"), fmtWeight(stats.volume, 0)),
+      kpiCard(t("workout.sumBestE1rm"), stats.bestE1rm ? fmtWeight(stats.bestE1rm) : "—"),
       kpiCard(t("workout.sumLoadIndex"), li ? formatNum(li.li, 1) : "—", base && base.id === session.id ? t("workout.sumBaselineSub") : ""),
       kpiCard(t("workout.sumVsPrev"), vsPrevText, vsPrevSub)
     ),
@@ -859,8 +865,7 @@ export function showSummary(session, { onUndo } = {}) {
         h("h3", { class: "group", style: "margin:0" }, t("workout.musclesWorked")),
         h("small", { class: "muted" }, t("workout.muscleIntensityLegend"))
       ),
-      renderBodyMap(mapItems, { compact: true }),
-      h("small", { class: "muted", style: "display:block; text-align:center; margin-top:6px" }, t("workout.tapMuscleDetail"))
+      renderBodyMap(mapItems, { compact: true })
     ) : null,
     prItems.length ? h("div", { class: "panel" },
       h("h3", { class: "group" }, t("workout.newPRs")),
@@ -870,7 +875,7 @@ export function showSummary(session, { onUndo } = {}) {
     h("div", { class: "row gap" },
       h("button", {
         class: "btn grow", type: "button",
-        onclick: () => openShareCard(session, { stats, li, cmp, prItems, mapItems })
+        onclick: () => openShareCard(session, { stats, li, cmp, hasPrevious, prItems, mapItems })
       }, icon("share", 18), t("workout.shareBtn")),
       h("button", { class: "btn primary grow", type: "button", onclick: () => sh.close() }, t("common.done"))
     ),
@@ -1006,7 +1011,7 @@ export function mount(root) {
     },
       h("span", { class: "home-dd-ico" }, icon("dumbbell", 20)),
       h("span", { class: "home-dd-text" }, selTitleEl, selSubEl),
-      h("span", { class: "fold-chevron home-dd-chev" }, icon("up", 18))
+      h("span", { class: "fold-chevron home-dd-chev" }, icon("down", 18))
     );
 
     const ddItemsMap = new Map();
@@ -1197,7 +1202,7 @@ export function mount(root) {
       }
 
       previewTitleEl.textContent = prog ? t("workout.previewTitleProg") : t("workout.previewTitleFree");
-      previewCountEl.textContent = t("workout.previewMuscleCount", { n: prog ? byMuscle.size : 0 });
+      previewCountEl.textContent = prog ? t("workout.previewMuscleCount", { n: byMuscle.size }) : "";
 
       previewBody.append(
         renderBodyMap([...byMuscle.values()], { compact: true }),
@@ -1236,7 +1241,7 @@ export function mount(root) {
           onclick: (e) => { e.stopPropagation(); haptic("medium"); open(act); }
         },
           t("workout.resumeBtn"),
-          icon("chevron-right", 13)
+          icon("chevronRight", 13)
         )
       );
       view.append(resumeBanner);
@@ -1250,6 +1255,7 @@ export function mount(root) {
     const recap = act ? null : homeRecapCard();
     if (recap) view.append(recap);
 
+    view.classList.add("home-stack");
     view.append(
       h("section", { class: "panel home-selector-card" },
         h("div", { class: "row gap", style: "justify-content:space-between" },
@@ -1268,7 +1274,7 @@ export function mount(root) {
     session.entries.forEach(e => (e._key = e._key || uid()));
     priorPrs = personalRecords(doneSessions().filter(x => x.id !== session.id && x.startedAt < session.startedAt));
     clear(view);
-    view.classList.remove("enter");
+    view.classList.remove("enter", "home-stack");
     view.classList.remove("workout-active-enter");
     void view.offsetWidth;
     view.classList.add("workout-active-enter");
@@ -1403,15 +1409,11 @@ export function mount(root) {
       return;
     }
 
-    const now = Date.now();
-    const totalSec = elapsedSec(session, now);
-    const durMin = Math.max(1, Math.round(totalSec / 60));
+    const { forgotten, finishedAt, durationMin: durMin } = finishInfo(session);
     const st = sessionStats(session);
-    const u = unitLabel(state.settings.defaultUnit || "kg");
-    const volConv = fromKg(st.volume || 0, state.settings.defaultUnit || "kg");
-    const volStr = volConv >= 10000
+    const volStr = userUnit() === "kg" && st.volume >= 10000
       ? `${formatNum(st.volume / 1000, 1)} ${t("progress.tonUnit")}`
-      : `${formatNum(volConv, 0)} ${u}`;
+      : fmtWeight(st.volume || 0, 0);
 
     let prCount = 0;
     for (const e of session.entries || []) {
@@ -1423,7 +1425,6 @@ export function mount(root) {
 
     let sh;
     const sheetContent = h("div", { class: "stack finish-confirm-sheet" },
-      h("h3", { style: "margin:0; font-size:18px" }, t("workout.confirmFinishTitle")),
       h("p", { class: "muted small", style: "margin:0" }, t("workout.confirmFinishPrompt")),
       h("div", { class: "stats" },
         h("div", { class: "stat" }, h("small", { class: "muted" }, t("workout.sumSets")), h("strong", {}, `${doneCount}/${totalSets}`)),
@@ -1431,20 +1432,26 @@ export function mount(root) {
         h("div", { class: "stat" }, h("small", { class: "muted" }, t("workout.sumVolume")), h("strong", {}, volStr)),
         prCount > 0 ? h("div", { class: "stat" }, h("small", { class: "muted" }, "PR"), h("strong", {}, String(prCount))) : null
       ),
+      forgotten ? h("p", { class: "small finish-forgotten", style: "margin:0" }, t("workout.finishForgotten", { ago: agoText(finishedAt) })) : null,
       undone > 0 ? h("div", { class: "finish-warning", style: "color:var(--accent); font-weight:600; font-size:13px" }, t("workout.confirmFinishIncomplete", { n: undone })) : null,
       h("div", { class: "stack", style: "margin-top:14px; gap:8px" },
-        h("button", { class: "btn danger block", type: "button", onclick: () => { sh.close(); doFinish(); } }, t("workout.confirmFinishBtn")),
+        h("button", { class: "btn primary block", type: "button", onclick: () => { sh.close(); doFinish(); } }, t("workout.confirmFinishBtn")),
         h("button", { class: "btn block", type: "button", onclick: () => sh.close() }, t("workout.continueBtn"))
       )
     );
-    sh = sheet(sheetContent);
+    sh = sheet(sheetContent, { title: t("workout.confirmFinishTitle") });
+  }
+
+  /** «3 ч назад», а если прошло больше суток — «2 дн. назад». */
+  function agoText(ts) {
+    const hours = Math.max(1, Math.round((Date.now() - ts) / 3600000));
+    return hours < 24 ? (isEn() ? `${hours} h ago` : `${hours} ч назад`) : fmtRelativeDate(ts).toLowerCase();
   }
 
   function doFinish() {
     persist.flush();
     if (!canSaveWorkout()) { home(); toast(isEn() ? "Workout changed on another device" : "Тренировка изменена на другом устройстве"); return; }
-    const now = Date.now();
-    const totalSec = elapsedSec(session, now);
+    const { finishedAt, durationMin } = finishInfo(session);
     const beforeFinish = session;
     session = { ...session };
     delete session.pausedAt;
@@ -1455,9 +1462,9 @@ export function mount(root) {
         ...entry, skipped: false, sets: trackedSets(entry)
       }));
     session.bodyweightKg = session.bodyweightKg ?? state.settings.bodyweightKg ?? null;
-    session.finishedAt = now;
+    session.finishedAt = finishedAt;
     session.status = "done";
-    session.durationMin = Math.max(1, Math.round(totalSec / 60));
+    session.durationMin = durationMin;
     const saved = saveSession(session);
     haptic("workoutEnd");
     stopRest();

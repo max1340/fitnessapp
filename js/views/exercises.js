@@ -126,7 +126,7 @@ export function openExerciseForm(ex, onSaved) {
   // 3. Default sets stepper
   const bumpSets = d => {
     const cur = Math.round(parseNum(sets.value) || 3);
-    const next = Math.max(1, Math.min(15, cur + d));
+    const next = Math.max(1, Math.min(20, cur + d));
     sets.value = String(next);
     dirty = true;
   };
@@ -177,8 +177,8 @@ export function openExerciseForm(ex, onSaved) {
       muscleGroup: muscle.value.trim(),
       unit: curUnit,
       startWeight: convertWeight(e.startWeight, e.unit, curUnit) ?? null,
-      defaultSets: Math.max(1, Math.round(parseNum(sets.value) || 3)),
-      defaultRestSec: Math.max(0, Math.round(parseNum(rest.value) ?? 210)),
+      defaultSets: Math.min(20, Math.max(1, Math.round(parseNum(sets.value) || 3))),
+      defaultRestSec: Math.min(3600, Math.max(0, Math.round(parseNum(rest.value) ?? 210))),
       isBodyweight: isBw.checked,
       note: note.value.trim()
     });

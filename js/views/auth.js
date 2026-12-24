@@ -1,9 +1,10 @@
 // Авторизация, вход и пошаговый мастер первичной настройки (Onboarding).
-import { h, clear, parseNum, fmtNum, fmtRest, icon, toast, haptic } from "../ui.js";
+import { h, clear, parseNum, fmtRest, icon, toast, haptic } from "../ui.js";
 import {
   state, updateSettings, loginWithEmail, registerNewProfile, sendPasswordReset,
   getLastEmail, getCommonCatalogLocalized, unitLabel
 } from "../store.js";
+import { fromKg, formatNum, bodyweightToKg, bodyweightLimits } from "../metrics.js";
 import { authErrorMessage, MIN_PASSWORD_LEN } from "../auth.js";
 import { t, getLang } from "../i18n.js";
 import { applyTheme } from "./settings.js";
@@ -22,6 +23,17 @@ function getPasswordStrength(pwd) {
   if (bonus >= 1) return { score: 2, key: "auth.pwdStrengthMedium", cls: "medium" };
   return { score: 1, key: "auth.pwdStrengthWeak", cls: "weak" };
 }
+
+/** Нажатие мышью, пальцем или с клавиатуры для строк, которые не являются кнопками. */
+const pressable = run => ({
+  tabindex: "0",
+  onclick: run,
+  onkeydown: e => {
+    if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    run(e);
+  }
+});
 
 export function openAuthScreen(onSuccess) {
   const splash = document.getElementById("splash");
@@ -57,8 +69,8 @@ export function openAuthScreen(onSuccess) {
   let regPass = "";
   let regName = "";
   let showRegPass = false;
-  let regBw = state.settings.bodyweightKg ? fmtNum(state.settings.bodyweightKg) : "";
   let regUnit = state.settings.defaultUnit || "kg";
+  let regBw = state.settings.bodyweightKg ? formatNum(fromKg(state.settings.bodyweightKg, regUnit), 1) : "";
   let regRest = state.settings.restSec || 210;
   let customRestActive = ![120, 180, 210, 240].includes(Number(regRest));
 
@@ -88,7 +100,23 @@ export function openAuthScreen(onSuccess) {
     el.append(wrap);
   }
 
+  function chooseProgram(value) {
+    if (progMode === value) return; // иначе касание поля внутри карточки перерисовывало бы его и сбивало ввод
+    progMode = value;
+    haptic("light");
+    render();
+  }
+
   function render() {
+    const oldBody = el.querySelector(".auth-wizard-body");
+    const scroll = oldBody?.dataset.step === String(step) ? [el.scrollTop, oldBody.scrollTop] : null;
+    draw();
+    const body = el.querySelector(".auth-wizard-body");
+    if (body && scroll) { el.scrollTop = scroll[0]; body.scrollTop = scroll[1]; }
+    if (body && wizardError) body.querySelector(".auth-err-slot")?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  function draw() {
     clear(el);
     const curLang = getLang();
     const curTheme = state.settings.theme || "dark";
@@ -209,7 +237,7 @@ export function openAuthScreen(onSuccess) {
         class: "auth-input",
         type: "email",
         value: loginEmail,
-        placeholder: "test@mail.com",
+        placeholder: "you@example.com",
         autocomplete: "username",
         autocapitalize: "none",
         inputmode: "email",
@@ -230,11 +258,12 @@ export function openAuthScreen(onSuccess) {
       const eyeBtn = h("button", {
         type: "button",
         class: "auth-eye-btn",
-        "aria-label": showLoginPass ? "Hide password" : "Show password",
+        "aria-label": t(showLoginPass ? "auth.hidePassword" : "auth.showPassword"),
         onclick: () => {
           showLoginPass = !showLoginPass;
           passInp.type = showLoginPass ? "text" : "password";
-          render();
+          eyeBtn.setAttribute("aria-label", t(showLoginPass ? "auth.hidePassword" : "auth.showPassword"));
+          eyeBtn.replaceChildren(icon(showLoginPass ? "eyeOff" : "eye", 18));
         }
       }, icon(showLoginPass ? "eyeOff" : "eye", 18));
 
@@ -277,8 +306,7 @@ export function openAuthScreen(onSuccess) {
             haptic("error");
             loginError = t("auth.errFillAll");
             render();
-            if (!em) emailInp.focus();
-            else passInp.focus();
+            el.querySelector(em ? "#login-pass" : "#login-email")?.focus();
             return;
           }
           loginLoading = true;
@@ -369,25 +397,20 @@ export function openAuthScreen(onSuccess) {
       t("auth.step3Header")
     ];
 
+    const goBack = () => {
+      if (step === 1) mode = "login";
+      else step--;
+      wizardError = "";
+      render();
+    };
+
     const wizardBackBtn = h("button", {
       type: "button",
       class: "auth-wizard-back",
       "aria-label": t("auth.backBtn"),
       onclick: () => {
         haptic("light");
-        if (step === 1) {
-          mode = "login";
-          wizardError = "";
-          render();
-        } else if (step === 2) {
-          step = 1;
-          wizardError = "";
-          render();
-        } else if (step === 3) {
-          step = 2;
-          wizardError = "";
-          render();
-        }
+        goBack();
       }
     }, icon("arrowLeft", 18));
 
@@ -404,12 +427,10 @@ export function openAuthScreen(onSuccess) {
       })
     );
 
-    const wizardBody = h("div", { class: "auth-wizard-body" });
+    const wizardBody = h("div", { class: "auth-wizard-body", dataset: { step: String(step) } });
 
     // STEP 1: АККАУНТ
     if (step === 1) {
-      const leadText = h("p", { class: "auth-lead-text" }, t("auth.step1Sub"));
-
       const nameInp = h("input", {
         id: "reg-name",
         class: "auth-input",
@@ -449,11 +470,12 @@ export function openAuthScreen(onSuccess) {
       const eyeBtn = h("button", {
         type: "button",
         class: "auth-eye-btn",
-        "aria-label": showRegPass ? "Hide password" : "Show password",
+        "aria-label": t(showRegPass ? "auth.hidePassword" : "auth.showPassword"),
         onclick: () => {
           showRegPass = !showRegPass;
           passInp.type = showRegPass ? "text" : "password";
-          render();
+          eyeBtn.setAttribute("aria-label", t(showRegPass ? "auth.hidePassword" : "auth.showPassword"));
+          eyeBtn.replaceChildren(icon(showRegPass ? "eyeOff" : "eye", 18));
         }
       }, icon(showRegPass ? "eyeOff" : "eye", 18));
 
@@ -507,7 +529,7 @@ export function openAuthScreen(onSuccess) {
         type: "text",
         inputmode: "decimal",
         value: regBw,
-        placeholder: "80,0",
+        placeholder: regUnit === "lb" ? "175" : "80",
         oninput: e => { regBw = e.target.value; }
       });
 
@@ -603,6 +625,9 @@ export function openAuthScreen(onSuccess) {
 
       const themeRow = h("div", { class: "auth-chips-row" }, ...themeChips);
 
+      const errEl = h("div", { class: "auth-err-slot", "aria-live": "polite" });
+      if (wizardError) errEl.append(icon("x", 14), wizardError);
+
       wizardBody.append(
         leadText,
         h("div", { class: "auth-field" },
@@ -625,10 +650,9 @@ export function openAuthScreen(onSuccess) {
         h("div", { class: "auth-field" },
           h("span", { class: "auth-label" }, t("auth.themeLabel")),
           themeRow
-        )
+        ),
+        errEl
       );
-
-      setTimeout(() => bwInp.focus(), 100);
     }
 
     // STEP 3: ПЕРВАЯ ПРОГРАММА
@@ -642,11 +666,7 @@ export function openAuthScreen(onSuccess) {
         class: "auth-radio-row" + (progMode === "template" ? " selected" : ""),
         role: "radio",
         "aria-checked": progMode === "template" ? "true" : "false",
-        onclick: () => {
-          progMode = "template";
-          haptic("light");
-          render();
-        }
+        ...pressable(() => chooseProgram("template"))
       },
         h("div", { class: "auth-radio-head" },
           tplRadioCircle,
@@ -679,7 +699,8 @@ export function openAuthScreen(onSuccess) {
           value: customProgName || t("auth.defaultProgName"),
           placeholder: t("auth.defaultProgName"),
           style: "height: 42px; min-height: 42px; font-size: 14px;",
-          oninput: e => { customProgName = e.target.value; }
+          oninput: e => { customProgName = e.target.value; },
+          onkeydown: e => { if (e.key === "Enter") { e.preventDefault(); e.target.blur(); } } // «Готово» на клавиатуре — ещё не регистрация
         });
 
         const counterBadge = h("div", { class: "auth-counter-badge" },
@@ -696,16 +717,17 @@ export function openAuthScreen(onSuccess) {
               class: "auth-check-row" + (isChecked ? " checked" : ""),
               role: "checkbox",
               "aria-checked": isChecked ? "true" : "false",
-              onclick: (e) => {
+              ...pressable(e => {
                 e.stopPropagation();
-                if (selectedExMap.has(ex.id)) {
-                  selectedExMap.delete(ex.id);
-                } else {
-                  selectedExMap.set(ex.id, { sets: 3, targetReps: "8-10" });
-                }
+                const on = !selectedExMap.has(ex.id);
+                if (on) selectedExMap.set(ex.id, { sets: 3, targetReps: "8-10" });
+                else selectedExMap.delete(ex.id);
                 haptic("light");
-                render();
-              }
+                checkRow.classList.toggle("checked", on);
+                checkRow.setAttribute("aria-checked", String(on));
+                checkRow.lastElementChild.replaceWith(icon(on ? "check" : "plus", 16));
+                counterBadge.textContent = t("auth.selectedCountBadge", { n: selectedExMap.size });
+              })
             },
               h("span", { class: "grow" }, ex.name),
               isChecked ? icon("check", 16) : icon("plus", 16)
@@ -728,11 +750,7 @@ export function openAuthScreen(onSuccess) {
         class: "auth-radio-row" + (progMode === "custom" ? " selected" : ""),
         role: "radio",
         "aria-checked": progMode === "custom" ? "true" : "false",
-        onclick: () => {
-          progMode = "custom";
-          haptic("light");
-          render();
-        }
+        ...pressable(() => chooseProgram("custom"))
       },
         h("div", { class: "auth-radio-head" },
           customRadioCircle,
@@ -751,11 +769,7 @@ export function openAuthScreen(onSuccess) {
         class: "auth-radio-row" + (progMode === "skip" ? " selected" : ""),
         role: "radio",
         "aria-checked": progMode === "skip" ? "true" : "false",
-        onclick: () => {
-          progMode = "skip";
-          haptic("light");
-          render();
-        }
+        ...pressable(() => chooseProgram("skip"))
       },
         h("div", { class: "auth-radio-head" },
           skipRadioCircle,
@@ -788,27 +802,12 @@ export function openAuthScreen(onSuccess) {
       class: "auth-btn-ghost",
       onclick: () => {
         haptic("light");
-        if (step === 1) {
-          mode = "login";
-          wizardError = "";
-          render();
-        } else if (step === 2) {
-          step = 1;
-          wizardError = "";
-          render();
-        } else if (step === 3) {
-          step = 2;
-          wizardError = "";
-          render();
-        }
+        goBack();
       }
     }, t("auth.backBtn"));
 
-    const nextPrimaryBtn = h("button", {
-      type: "button",
-      class: "auth-btn-primary",
-      disabled: wizardSubmitting,
-      onclick: async () => {
+    const goNext = async () => {
+        if (wizardSubmitting) return;
         wizardError = "";
         if (step === 1) {
           const em = regEmail.trim();
@@ -835,6 +834,13 @@ export function openAuthScreen(onSuccess) {
           step = 2;
           render();
         } else if (step === 2) {
+          if (regBw.trim() && bodyweightToKg(parseNum(regBw), regUnit) === null) {
+            const [min, max] = bodyweightLimits(regUnit);
+            haptic("error");
+            wizardError = t("progress.bwInvalidToast", { min, max, u: unitLabel(regUnit) });
+            render();
+            return;
+          }
           haptic("medium");
           step = 3;
           render();
@@ -850,7 +856,6 @@ export function openAuthScreen(onSuccess) {
           render();
 
           try {
-            const bwVal = parseNum(regBw);
             const customItems = [...selectedExMap.entries()].map(([exerciseId, cfg]) => ({
               exerciseId,
               sets: cfg.sets || 3,
@@ -867,7 +872,7 @@ export function openAuthScreen(onSuccess) {
                 defaultUnit: regUnit,
                 restSec: Number(regRest) || 210
               },
-              bodyweightKg: bwVal && bwVal >= 20 && bwVal <= 300 ? bwVal : null,
+              bodyweightKg: bodyweightToKg(parseNum(regBw), regUnit),
               firstProgramMode: progMode,
               customProgram: {
                 name: (customProgName || t("auth.defaultProgName")).trim(),
@@ -908,8 +913,9 @@ export function openAuthScreen(onSuccess) {
             render();
           }
         }
-      }
-    },
+    };
+
+    const nextPrimaryBtn = h("button", { type: "submit", class: "auth-btn-primary", disabled: wizardSubmitting },
       wizardSubmitting
         ? [h("span", { class: "auth-spinner" }), t("auth.creating")]
         : (step === 3 ? t("auth.finishBtn") : t("auth.nextBtn"))
@@ -920,7 +926,11 @@ export function openAuthScreen(onSuccess) {
       nextPrimaryBtn
     );
 
-    const wizardCard = h("div", { class: "auth-card auth-wizard-card" },
+    // Форма, а не div: работает «Ввод» на клавиатуре, и браузер предлагает сохранить пароль
+    const wizardCard = h("form", {
+      class: "auth-card auth-wizard-card", novalidate: "",
+      onsubmit: ev => { ev.preventDefault(); goNext(); }
+    },
       wizardHeader,
       progressLine,
       wizardBody,

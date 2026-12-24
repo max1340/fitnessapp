@@ -1,12 +1,12 @@
-import { h, clear, sheet, toast, fmtDate, fmtNum, parseNum, icon, haptic } from "../ui.js";
-import { state, doneSessions, getExercise, getProgram, saveProgram, logBodyweight, unitLabel } from "../store.js";
+import { h, clear, sheet, toast, fmtDate, parseNum, icon, haptic } from "../ui.js";
+import { state, doneSessions, getExercise, getProgram, saveProgram, logBodyweight, unitLabel, userUnit, fmtWeight } from "../store.js";
 import { lineChart } from "../chart.js";
 import { renderBodyMap } from "../bodyMap.js";
 import { openExerciseHistory } from "./exercises.js";
 import { t, tMuscle } from "../i18n.js";
 import {
   liSeries, movingAverage, changeOverWeeks, personalRecords, pickBaseline, canBeBaseline, byStart, formatNum,
-  entryTopWeight, entryE1rm, entryVolume, sessionStats, fromKg, LI_WEIGHTS
+  entryTopWeight, entryE1rm, entryVolume, sessionStats, fromKg, bodyweightToKg, bodyweightLimits, LI_WEIGHTS
 } from "../metrics.js";
 
 const LS_KEY = "fitness.progress.program";
@@ -37,10 +37,10 @@ function makeFoldCard(id, title, badgeText, subText, bodyContent, defaultOpen = 
           h("strong", { class: "ex-group-title" }, title),
           badgeText ? h("span", { class: "ex-group-badge" }, badgeText) : null),
         subText ? h("small", { class: "muted ex-group-preview" }, subText) : null),
-      h("span", { class: "fold-chevron" }, icon("up", 18))
+      h("span", { class: "fold-chevron" }, icon("down", 18))
     ),
     h("div", { class: "fold-body" },
-      h("div", { class: "fold-inner stack", style: "padding:12px 14px 14px" }, bodyContent))
+      h("div", { class: "fold-inner" }, h("div", { class: "fold-pad" }, bodyContent)))
   );
   return card;
 }
@@ -109,7 +109,7 @@ function buildOverviewDashboard(periodDays = 30) {
     if (prTime >= cutoff) periodPrCount++;
   }
 
-  const volStr = totalVolConv >= 10000
+  const volStr = totalVolKg >= 10000 && userUnit() === "kg"
     ? `${formatNum(totalVolKg / 1000, 1)} ${t("progress.tonUnit")}`
     : (totalVolConv > 0 ? `${formatNum(totalVolConv, 0)} ${u}` : "—");
 
@@ -230,9 +230,9 @@ function buildMuscleBalance(periodDays = 30) {
         }
       },
         h("span", {}, t("progress.muscleBreakdownBtn", { n: rows.length, sets: totalSets })),
-        h("span", { class: "fold-chevron" }, icon("up", 16))
+        h("span", { class: "fold-chevron" }, icon("down", 16))
       );
-      wrap.append(toggleBtn, h("div", { class: "fold-body" }, h("div", { class: "fold-inner", style: "padding-top:10px" }, barsContent)));
+      wrap.append(toggleBtn, h("div", { class: "fold-body" }, h("div", { class: "fold-inner" }, h("div", { class: "fold-pad" }, barsContent))));
       return wrap;
     })() : h("p", { class: "muted small" }, t("progress.noSetsInPeriod"));
 
@@ -252,35 +252,39 @@ function buildMuscleBalance(periodDays = 30) {
 function buildBodyweightFold() {
   const log = state.bodyweightLog || [];
   const cur = state.settings.bodyweightKg ?? (log[log.length - 1]?.weight ?? null);
+  const unit = userUnit(), u = unitLabel(unit);
   const inp = h("input", {
     type: "text", inputmode: "decimal", class: "bw-inline-input grow",
-    placeholder: t("progress.bwPlaceholder"), value: fmtNum(cur ?? ""),
-    "aria-label": t("progress.bwAria")
+    placeholder: t("progress.bwPlaceholder"), value: cur ? formatNum(fromKg(cur, unit), 1) : "",
+    "aria-label": t("progress.bwAria", { u })
   });
   const save = () => {
-    const v = parseNum(inp.value);
-    if (!v || v < 20 || v > 300) { haptic("error"); toast(t("progress.bwInvalidToast")); return; }
-    logBodyweight(v);
+    const kg = bodyweightToKg(parseNum(inp.value), unit);
+    if (kg === null) {
+      const [min, max] = bodyweightLimits(unit);
+      haptic("error"); toast(t("progress.bwInvalidToast", { min, max, u })); return;
+    }
+    logBodyweight(kg);
     haptic("success");
-    toast(t("progress.bwSavedToast", { w: fmtNum(v) }));
+    toast(t("progress.bwSavedToast", { w: fmtWeight(kg) }));
   };
 
   let deltaText = "";
   if (log.length >= 2) {
     const first = log[0].weight, last = log[log.length - 1].weight;
     const diff = last - first;
-    deltaText = t("progress.bwChange", { diff: (diff > 0 ? "+" : "") + formatNum(diff, 1) });
+    deltaText = t("progress.bwChange", { diff: (diff > 0 ? "+" : "") + fmtWeight(diff) });
   }
 
-  const pts = log.map(x => ({ t: x.t, y: x.weight, label: t("progress.bwLabel", { w: formatNum(x.weight, 1) }) }));
-  const badgeTxt = cur ? `${formatNum(cur, 1)} ${unitLabel("kg")}` : t("progress.bwNotSet");
-  const subTxt = (cur ? t("progress.bwCurrent", { w: formatNum(cur, 1) }) : t("progress.bwNotSet")) + deltaText;
+  const pts = log.map(x => ({ t: x.t, y: fromKg(x.weight, unit), label: fmtWeight(x.weight) }));
+  const badgeTxt = cur ? fmtWeight(cur) : t("progress.bwNotSet");
+  const subTxt = (cur ? t("progress.bwCurrent", { w: fmtWeight(cur) }) : t("progress.bwNotSet")) + deltaText;
 
   const inner = h("div", { class: "stack" },
     h("div", { class: "row gap" },
       inp,
       h("button", { class: "btn small primary", type: "button", onclick: save }, t("progress.bwSaveBtn"))),
-    pts.length >= 2 ? lineChart(pts, { height: 140, fmt: v => formatNum(v, 1), label: t("progress.bwChartLabel") }) : null
+    pts.length >= 2 ? lineChart(pts, { height: 140, fmt: v => formatNum(v, 1), label: t("progress.bwChartLabel", { u }) }) : null
   );
 
   return makeFoldCard("bw", t("progress.bwTitle"), badgeTxt, subTxt, inner, false);
@@ -322,7 +326,8 @@ export function mount(root) {
     );
 
     if (!programId) {
-      content.append(h("p", { class: "empty" }, t("progress.noPrograms")), buildBodyweightFold());
+      content.append(h("p", { class: "empty" }, t("progress.noPrograms")));
+      paintDetails(doneSessions().sort(byStart));
       return;
     }
     const program = getProgram(programId);
@@ -332,9 +337,9 @@ export function mount(root) {
         h("section", { class: "panel" },
           h("h2", { class: "section" }, t("progress.loadIndex")),
           select,
-          h("p", { class: "empty" }, t("progress.noDoneSessions"))),
-        buildBodyweightFold()
+          h("p", { class: "empty" }, t("progress.noDoneSessions")))
       );
+      paintDetails(doneSessions().sort(byStart));
       return;
     }
 
@@ -350,7 +355,7 @@ export function mount(root) {
       onSelect: i => {
         const p = series[i]; if (!p) return;
         detail.textContent = t("progress.liDetail", {
-          vol: formatNum(p.stats.volume, 0),
+          vol: fmtWeight(p.stats.volume, 0),
           sm: formatNum(smooth[i], 1)
         });
       }
@@ -374,7 +379,12 @@ export function mount(root) {
         h("button", { class: "btn small", type: "button", onclick: () => resetBaseline(program, done) }, t("progress.changeBaselineShort")))
     ));
 
-    /* 3. Раздел «Подробная статистика» (сворачиваемые карточки) */
+    paintDetails(done);
+  }
+
+  /** Раздел «Подробная статистика» (сворачиваемые карточки). done — тренировки для графиков по упражнению. */
+  function paintDetails(done) {
+    if (!done.length) { content.append(buildBodyweightFold()); return; }
     content.append(h("h3", { class: "group" }, t("progress.detailedGroup")));
 
     /* 3а. Личные рекорды (сворачиваемая карточка) */

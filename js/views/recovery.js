@@ -28,12 +28,14 @@ function download(json) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export const recoveryTitle = () => tr("Копии и корзина", "Backups and trash");
+export const recoverySub = () => tr("Вернуть удалённое или старую версию", "Restore deleted workouts or an older copy");
+
 export function recoveryButton(className) {
-  return h("button", { type:"button", class:className, onclick:openRecovery },
-    tr("Копии и корзина", "Backups and trash"));
+  return h("button", { type:"button", class:className, onclick:openRecovery }, recoveryTitle());
 }
 
-function openRecovery() {
+export function openRecovery() {
   const owner = state.user?.uid;
   if (!owner) return;
   const list = h("div", { class:"stack" });
@@ -43,7 +45,7 @@ function openRecovery() {
     "This device keeps 7 daily and 3 pre-change backups. Deleted workouts are available for 30 days. Restore adds missing records and preserves current data and settings."));
   const dialog = sheet(h("div", {class:"stack"}, info, file,
     h("button", {type:"button", class:"btn", onclick:()=>file.click()}, t("settings.importJsonBtn")), list),
-    {title:tr("Копии и корзина","Backups and trash")});
+    {title:recoveryTitle()});
   const valid = () => !dialog.closed && state.user?.uid === owner;
   let busy = false;
   async function restore(json, key) {

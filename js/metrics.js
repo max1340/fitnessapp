@@ -218,6 +218,25 @@ export function elapsedSec(session, now = Date.now()) {
   return Math.max(0, (end - session.startedAt - (Number(session.pausedTotalMs) || 0)) / 1000);
 }
 
+/** Через столько минут после последнего подхода считаем, что тренировку просто забыли завершить. */
+export const FORGOTTEN_MIN = 60;
+/** Когда тренировка закончилась и сколько длилась. Забытую считаем до последнего подхода, а не до нажатия кнопки. */
+export function finishInfo(session, now = Date.now()) {
+  const last = Math.max(0, ...(session.entries || []).flatMap(e => (e.sets || []).map(s => (s.done && num(s.completedAt)) || 0)));
+  const forgotten = last > session.startedAt && (session.pausedAt ?? now) - last > FORGOTTEN_MIN * 60000;
+  let sec = elapsedSec(session, now);
+  if (forgotten) sec = elapsedSec({ ...session, pausedAt: null }, last) || (last - session.startedAt) / 1000;
+  return { forgotten, finishedAt: forgotten ? last : now, durationMin: Math.max(1, Math.round(sec / 60)) };
+}
+
+/** Допустимый вес тела: [min, max] в выбранных единицах. */
+export const bodyweightLimits = unit => (unit === "lb" ? [45, 660] : [20, 300]);
+/** Вес тела из поля ввода → кг; null, если это не похоже на вес человека. */
+export function bodyweightToKg(value, unit) {
+  const [min, max] = bodyweightLimits(unit);
+  return num(value) !== null && value >= min && value <= max ? Math.round(toKg(value, unit) * 100) / 100 : null;
+}
+
 export function trackedSets(entry) {
   const sets = entry.sets || [];
   return entry.skipped ? sets.filter(s => s.done) : sets;

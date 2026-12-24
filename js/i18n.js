@@ -81,10 +81,10 @@ export const BUILTIN_EXERCISES = {
   "seed-pullups": { ru: "Подтягивания", en: "Pull-Ups", muscleRu: "Спина", muscleEn: "Back", noteRu: "Доп. вес", noteEn: "Added weight" },
   "seed-tbar": { ru: "Т-гриф широким хватом", en: "Wide-Grip T-Bar Row", muscleRu: "Спина", muscleEn: "Back" },
   "seed-dbpress": { ru: "Жим гантелей", en: "Dumbbell Bench Press", muscleRu: "Грудь", muscleEn: "Chest" },
-  "seed-biceps": { ru: "Гантели", en: "Dumbbell Curls", muscleRu: "Бицепс", muscleEn: "Biceps" },
-  "seed-tri-long": { ru: "Cable Overhead Extension", en: "Cable Overhead Extension", muscleRu: "Трицепс (Long)", muscleEn: "Triceps (Long)", noteRu: "Рабочий вес 20–25 кг", noteEn: "Working weight 20–25 kg" },
-  "seed-tri-lat": { ru: "Cable Lateral Head (разгибания)", en: "Cable Triceps Pushdown (Lateral)", muscleRu: "Трицепс (Lateral)", muscleEn: "Triceps (Lateral)" },
-  "seed-delts": { ru: "Кабель", en: "Cable Lateral Raise", muscleRu: "Средняя дельта", muscleEn: "Side Delts" },
+  "seed-biceps": { ru: "Сгибания рук с гантелями", oldRu: "Гантели", en: "Dumbbell Curls", muscleRu: "Бицепс", muscleEn: "Biceps" },
+  "seed-tri-long": { ru: "Разгибания из-за головы на блоке", oldRu: "Cable Overhead Extension", en: "Cable Overhead Extension", muscleRu: "Трицепс (Long)", muscleEn: "Triceps (Long)", noteRu: "Рабочий вес 20–25 кг", noteEn: "Working weight 20–25 kg" },
+  "seed-tri-lat": { ru: "Разгибания рук на блоке", oldRu: "Cable Lateral Head (разгибания)", en: "Cable Triceps Pushdown (Lateral)", muscleRu: "Трицепс (Lateral)", muscleEn: "Triceps (Lateral)" },
+  "seed-delts": { ru: "Махи в сторону на блоке", oldRu: "Кабель", en: "Cable Lateral Raise", muscleRu: "Средняя дельта", muscleEn: "Side Delts" },
 
   "ex-lat-pulldown": { ru: "Тяга верхнего блока к груди", en: "Lat Pulldown", muscleRu: "Спина", muscleEn: "Back" },
   "ex-seated-row": { ru: "Тяга горизонтального блока", en: "Seated Cable Row", muscleRu: "Спина", muscleEn: "Back" },
@@ -151,10 +151,11 @@ export function localizeProgramName(name, programId = null) {
 
 export function localizeExerciseName(exerciseId, currentName) {
   const b = exerciseId && BUILTIN_EXERCISES[exerciseId];
-  if (b && (!currentName || currentName === b.ru || currentName === b.en)) {
-    return currentLang === "en" ? b.en : b.ru;
-  }
-  return currentName || "";
+  if (!b) return currentName || "";
+  // Прежнее русское название остаётся у тех, у кого оно уже сохранено: к нему привыкли.
+  if (b.oldRu && currentName === b.oldRu) return currentLang === "en" ? b.en : currentName;
+  if (!currentName || currentName === b.ru || currentName === b.en) return currentLang === "en" ? b.en : b.ru;
+  return currentName;
 }
 
 export function localizeExercise(ex) {
@@ -163,7 +164,7 @@ export function localizeExercise(ex) {
   let name = ex.name;
   let note = ex.note;
   if (b) {
-    if (!name || name === b.ru || name === b.en) name = currentLang === "en" ? b.en : b.ru;
+    name = localizeExerciseName(ex.id, name);
     if (b.noteRu && (note === b.noteRu || note === b.noteEn)) note = currentLang === "en" ? b.noteEn : b.noteRu;
   }
   const muscleGroup = ex.muscleGroup ? tMuscle(ex.muscleGroup) : ex.muscleGroup;
@@ -471,7 +472,7 @@ const DICT = {
     "entry.prTitle": "Личный рекорд!",
     "entry.notePlaceholder": "Заметка…",
     "entry.noteAria": "Заметка к упражнению",
-    "entry.bwSub": "СВ:\u00A0{bw}\u00A0кг",
+    "entry.bwSub": "СВ:\u00A0{bw}",
     "entry.targetSub": "цель: {target}",
     "entry.progIncreasedToast": "Вес увеличен на +{step} {u}",
     "entry.progBanner": "↑ Все сеты закрыты ({max}+) — добавить +{step} {u} → {next} {u}",
@@ -728,16 +729,15 @@ const DICT = {
     "cmd.openSettings": "Открыть настройки",
     "cmd.noResults": "Ничего не найдено",
     "progress.bwPlaceholder": "80,0",
-    "progress.bwAria": "Собственный вес тела, кг",
-    "progress.bwInvalidToast": "Введите корректный вес в кг",
-    "progress.bwSavedToast": "Вес тела записан: {w} кг",
-    "progress.bwChange": " · изменение {diff} кг",
-    "progress.bwLabel": "{w} кг",
+    "progress.bwAria": "Собственный вес тела, {u}",
+    "progress.bwInvalidToast": "Введите вес от {min} до {max} {u}",
+    "progress.bwSavedToast": "Вес тела записан: {w}",
+    "progress.bwChange": " · изменение {diff}",
     "progress.bwTitle": "Собственный вес тела",
-    "progress.bwCurrent": "Текущий: {w} кг",
+    "progress.bwCurrent": "Текущий: {w}",
     "progress.bwNotSet": "Не указан",
     "progress.bwSaveBtn": "Записать",
-    "progress.bwChartLabel": "Вес тела, кг",
+    "progress.bwChartLabel": "Вес тела, {u}",
     "progress.formulaP1": "Индекс нагрузки показывает общий прогресс относительно первой (базовой) тренировки выбранной программы, принятой за 100 пунктов.",
     "progress.formulaRvTitle": "Объём ({pct})",
     "progress.formulaRv": " — суммарный тоннаж (вес × повторы) всех рабочих подходов.",
@@ -752,7 +752,7 @@ const DICT = {
     "progress.noPrograms": "Нет программ. Создайте программу и проведите первую тренировку.",
     "progress.noDoneSessions": "У этой программы ещё нет завершённых тренировок.",
     "progress.loadIndex": "Индекс нагрузки",
-    "progress.liDetail": "Объём: {vol} кг · Среднее (4 трен.): {sm}",
+    "progress.liDetail": "Объём: {vol} · Среднее (4 трен.): {sm}",
     "progress.legendIndex": " индекс  ",
     "progress.legendSmooth": " среднее (4)  ",
     "progress.legendRef": " уровень 100",
@@ -792,7 +792,7 @@ const DICT = {
     "history.deleteConfirm": "Удалить эту тренировку из истории?",
     "history.deleteBtn": "Удалить тренировку",
     "history.empty": "История пуста. Завершённые тренировки появятся здесь.",
-    "history.cardSetsVol": "{sets} сетов · объём {vol} кг",
+    "history.cardSetsVol": ({ sets, vol }) => `${sets} ${plural(Number(sets), "сет", "сета", "сетов")} · объём ${vol}`,
     "history.deleteItemConfirm": "Удалить тренировку «{name}» ({date})?",
     "history.csvDownloadedToast": "История выгружена в CSV",
     "history.downloadCsvBtn": "Скачать историю в CSV (Excel)",
@@ -810,7 +810,7 @@ const DICT = {
     "settings.restSec": "Отдых, сек",
     "settings.sound": "Звук таймера",
     "settings.vibration": "Вибрация таймера",
-    "settings.notifications": "Системные уведомления таймера",
+    "settings.notifications": "Уведомление об отдыхе",
     "settings.dataGroup": "Данные",
     "settings.exportCsvBtn": "Скачать таблицу тренировок (CSV)",
     "settings.csvExportedToast": "Таблица CSV выгружена",
@@ -897,7 +897,7 @@ const DICT = {
     "auth.step3Title": "Шаг 3 из 3 · Первая программа",
     "auth.nextBtn": "Далее →",
     "auth.backBtn": "← Назад",
-    "auth.bwLabel": "Собственный вес тела, кг (необязательно)",
+    "auth.bwLabel": "Собственный вес тела, {u} (необязательно)",
     "auth.bwHint": "Удобно для упражнений со своим весом (подтягивания, брусья) и графика веса тела",
     "auth.unitsLabel": "Предпочитаемые единицы веса",
     "auth.restLabel": "Базовый отдых между подходами, сек",
@@ -905,7 +905,7 @@ const DICT = {
     "auth.progModeCustom": "Собрать свою программу",
     "auth.progModeCustomSub": "Выбрать упражнения из общей базы прямо сейчас",
     "auth.progModeTemplate": "Готовый шаблон Fullbody",
-    "auth.progModeTemplateSub": "Базовая программа на всё тело из 7 упражнений",
+    "auth.progModeTemplateSub": "Базовая программа на всё тело",
     "auth.progModeSkip": "Пропустить — создам позже",
     "auth.progModeSkipSub": "Сразу перейти в приложение (свободные тренировки или создание позже)",
     "auth.progNameLabel": "Название программы",
@@ -931,7 +931,7 @@ const DICT = {
     "auth.themeLabel": "Тема оформления",
     "auth.step3Header": "Первая программа",
     "auth.step3Sub": "Выберите стартовый тренировочный план:",
-    "auth.tplMeta": "5 упр. · ~55 мин · 2–3 раза в неделю",
+    "auth.tplMeta": "7 упр. · 21 сет · 2–3 раза в неделю",
     "auth.customMeta": "Выбор упражнений из базы",
     "auth.skipMeta": "Начну с пустого списка и добавлю упражнения позже",
     "auth.selectedCountBadge": "Выбрано: {n} из 6 рекомендованных",
@@ -954,7 +954,7 @@ const DICT = {
     "settings.feedbackGroup": "Таймер и отклик",
     "settings.soundSub": "Звуковой сигнал по окончании отдыха",
     "settings.vibrationSub": "Тактильный отклик при нажатиях и таймере",
-    "settings.notificationsSub": "Push-уведомление, когда приложение свёрнуто",
+    "settings.notificationsSub": "Когда приложение свёрнуто",
     "settings.exportCsvSub": "Таблица для Excel / Google Sheets",
     "settings.exportJsonSub": "Полный слепок всех программ и истории (JSON)",
     "settings.importJsonSub": "Загрузить ранее сохранённый JSON-файл",
@@ -973,7 +973,7 @@ const DICT = {
     "settings.lang": "Язык интерфейса",
 
     "settings.defaultUnits": "Единицы веса",
-    "settings.defaultUnitsSub": "Пересчитает отображение во всех экранах",
+    "settings.defaultUnitsSub": "Для веса тела, общего объёма и новых упражнений",
     "settings.restSec": "Базовый отдых",
     "settings.progressionStep": "Шаг прогрессии веса",
     "settings.autoStartRest": "Автозапуск отдыха",
@@ -1264,7 +1264,7 @@ const DICT = {
     "entry.prTitle": "Personal Record!",
     "entry.notePlaceholder": "Note…",
     "entry.noteAria": "Exercise note",
-    "entry.bwSub": "BW:\u00A0{bw}\u00A0kg",
+    "entry.bwSub": "BW:\u00A0{bw}",
     "entry.targetSub": "target: {target}",
     "entry.progIncreasedToast": "Weight increased by +{step} {u}",
     "entry.progBanner": "↑ All sets hit ({max}+) — add +{step} {u} → {next} {u}",
@@ -1521,16 +1521,15 @@ const DICT = {
     "cmd.openSettings": "Open settings",
     "cmd.noResults": "No results found",
     "progress.bwPlaceholder": "80.0",
-    "progress.bwAria": "Bodyweight, kg",
-    "progress.bwInvalidToast": "Enter a valid weight in kg",
-    "progress.bwSavedToast": "Bodyweight logged: {w} kg",
-    "progress.bwChange": " · change {diff} kg",
-    "progress.bwLabel": "{w} kg",
+    "progress.bwAria": "Bodyweight, {u}",
+    "progress.bwInvalidToast": "Enter a weight from {min} to {max} {u}",
+    "progress.bwSavedToast": "Bodyweight logged: {w}",
+    "progress.bwChange": " · change {diff}",
     "progress.bwTitle": "Bodyweight",
-    "progress.bwCurrent": "Current: {w} kg",
+    "progress.bwCurrent": "Current: {w}",
     "progress.bwNotSet": "Not set",
     "progress.bwSaveBtn": "Log",
-    "progress.bwChartLabel": "Bodyweight, kg",
+    "progress.bwChartLabel": "Bodyweight, {u}",
     "progress.formulaP1": "Load Index tracks your overall progress compared to the baseline (first) workout of the selected program, which equals 100 points.",
     "progress.formulaRvTitle": "Volume ({pct})",
     "progress.formulaRv": " — total tonnage (weight × reps) across all working sets.",
@@ -1545,7 +1544,7 @@ const DICT = {
     "progress.noPrograms": "No programs yet. Create a program and complete your first workout.",
     "progress.noDoneSessions": "No completed workouts for this program yet.",
     "progress.loadIndex": "Load Index",
-    "progress.liDetail": "Volume: {vol} kg · 4-workout avg: {sm}",
+    "progress.liDetail": "Volume: {vol} · 4-workout avg: {sm}",
     "progress.legendIndex": " index  ",
     "progress.legendSmooth": " 4-pt avg  ",
     "progress.legendRef": " level 100",
@@ -1585,7 +1584,7 @@ const DICT = {
     "history.deleteConfirm": "Delete this workout from history?",
     "history.deleteBtn": "Delete Workout",
     "history.empty": "History is empty. Completed workouts will appear here.",
-    "history.cardSetsVol": "{sets} sets · volume {vol} kg",
+    "history.cardSetsVol": ({ sets, vol }) => `${sets} ${Number(sets) === 1 ? "set" : "sets"} · volume ${vol}`,
     "history.deleteItemConfirm": "Delete workout \"{name}\" ({date})?",
     "history.csvDownloadedToast": "History exported to CSV",
     "history.downloadCsvBtn": "Download History as CSV (Excel)",
@@ -1603,7 +1602,7 @@ const DICT = {
     "settings.restSec": "Rest, sec",
     "settings.sound": "Timer sound",
     "settings.vibration": "Timer vibration",
-    "settings.notifications": "System timer notifications",
+    "settings.notifications": "Rest notification",
     "settings.dataGroup": "Data",
     "settings.exportCsvBtn": "Download Workout Table (CSV)",
     "settings.csvExportedToast": "CSV table exported",
@@ -1690,7 +1689,7 @@ const DICT = {
     "auth.step3Title": "Step 3 of 3 · First Program",
     "auth.nextBtn": "Next →",
     "auth.backBtn": "← Back",
-    "auth.bwLabel": "Bodyweight, kg (optional)",
+    "auth.bwLabel": "Bodyweight, {u} (optional)",
     "auth.bwHint": "Used for bodyweight exercises (pull-ups, dips) and bodyweight chart",
     "auth.unitsLabel": "Preferred weight units",
     "auth.restLabel": "Default rest between sets, sec",
@@ -1698,7 +1697,7 @@ const DICT = {
     "auth.progModeCustom": "Build My Own Program",
     "auth.progModeCustomSub": "Select exercises from the shared library right now",
     "auth.progModeTemplate": "Starter Fullbody Template",
-    "auth.progModeTemplateSub": "Classic 7-exercise full-body workout routine",
+    "auth.progModeTemplateSub": "Classic full-body workout routine",
     "auth.progModeSkip": "Skip — Create Later",
     "auth.progModeSkipSub": "Go straight to the app (use free workouts or build a program later)",
     "auth.progNameLabel": "Program name",
@@ -1724,7 +1723,7 @@ const DICT = {
     "auth.themeLabel": "Theme",
     "auth.step3Header": "First Program",
     "auth.step3Sub": "Choose your starting workout routine:",
-    "auth.tplMeta": "5 ex · ~55 min · 2–3 sessions per week",
+    "auth.tplMeta": "7 ex · 21 sets · 2–3 sessions per week",
     "auth.customMeta": "Pick exercises from library",
     "auth.skipMeta": "Start empty and add exercises later",
     "auth.selectedCountBadge": "Selected: {n} of 6 recommended",
@@ -1747,7 +1746,7 @@ const DICT = {
     "settings.feedbackGroup": "Timer & Haptics",
     "settings.soundSub": "Audio chime when rest timer finishes",
     "settings.vibrationSub": "Tactile feedback on taps and timer completion",
-    "settings.notificationsSub": "System notification when app is in background",
+    "settings.notificationsSub": "When the app is in the background",
     "settings.exportCsvSub": "Spreadsheet for Excel / Google Sheets",
     "settings.exportJsonSub": "Full snapshot of programs & workout history (JSON)",
     "settings.importJsonSub": "Restore from a previously saved JSON backup",
@@ -1766,7 +1765,7 @@ const DICT = {
     "settings.lang": "Language",
 
     "settings.defaultUnits": "Weight units",
-    "settings.defaultUnitsSub": "Recalculates display across all screens",
+    "settings.defaultUnitsSub": "For bodyweight, total volume and new exercises",
     "settings.restSec": "Default rest",
     "settings.progressionStep": "Weight progression step",
     "settings.autoStartRest": "Auto-start rest",
@@ -1835,6 +1834,10 @@ const FALLBACKS = {
   "workout.confirmFinishTitle": { ru: "Завершить тренировку?", en: "Finish workout?" },
   "workout.confirmFinishPrompt": { ru: "Проверьте сводку перед завершением:", en: "Review workout summary before finishing:" },
   "workout.confirmFinishIncomplete": { ru: "Осталось незавершённых сетов: {n}", en: "{n} sets remaining incomplete" },
+  "workout.finishForgotten": { ru: "Последний подход был {ago}. Время тренировки посчитаем до него.", en: "Your last set was {ago}. Workout time counts up to that set." },
+  "workout.sumNothingToCompare": { ru: "не с чем сравнить", en: "nothing to compare" },
+  "auth.showPassword": { ru: "Показать пароль", en: "Show password" },
+  "auth.hidePassword": { ru: "Скрыть пароль", en: "Hide password" },
   "workout.confirmFinishSets": { ru: "Закрыто сетов: {done} из {total}", en: "Sets completed: {done} of {total}" },
   "workout.confirmFinishTime": { ru: "Длительность: {time}", en: "Duration: {time}" },
   "workout.confirmFinishVol": { ru: "Тоннаж: {vol}", en: "Volume: {vol}" },
@@ -1866,8 +1869,14 @@ const FALLBACKS = {
   "workout.sumBaselineFirst": { ru: "первая тренировка", en: "first workout" },
   "workout.sumNoChange": { ru: "без изменений", en: "no change" },
   "workout.muscleIntensityLegend": { ru: "Интенсивность: светлый → тёмный", en: "Intensity: light → dark" },
-  "workout.tapMuscleDetail": { ru: "Нажмите на мышцу на силуэте для деталей", en: "Tap a muscle on silhouette for details" }
+  "workout.shareNoIndex": { ru: "для программ", en: "programs only" }
 };
+
+/** Форма слова для числа: plural(3, "сет", "сета", "сетов") → «сета». В английском — one/many. */
+export function plural(n, one, few, many) {
+  const a = Math.abs(n) % 10, b = Math.abs(n) % 100;
+  return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
+}
 
 /** Есть ли у ключа собственный перевод на этом языке (без подстановки с другого языка). */
 export const hasTranslation = (key, lang) => DICT[lang]?.[key] !== undefined || FALLBACKS[key]?.[lang] !== undefined;

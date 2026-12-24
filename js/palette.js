@@ -1,8 +1,8 @@
 // Command Palette (Палитра команд Ctrl+K) и Хоткеи
-import { state, activeSession } from "./store.js";
+import { state, updateSettings } from "./store.js";
 import { h, clear, icon, toast } from "./ui.js";
 import { t, isEn } from "./i18n.js";
-import { sharedState, isDesktop } from "./shell.js";
+import { sharedState } from "./shell.js";
 import { applyTheme } from "./views/settings.js";
 
 let paletteBackdrop = null;
@@ -118,8 +118,7 @@ export function openPalette(initialQuery = "") {
         sub: isEn() ? "Switch between light and dark theme" : "Переключение темы (светлая / тёмная)",
         cat: t("cmd.actions") || "Действия",
         action: () => {
-          const cur = state.settings.theme;
-          state.settings.theme = cur === "light" ? "dark" : "light";
+          updateSettings({ theme: document.documentElement.dataset.theme === "light" ? "dark" : "light" });
           applyTheme();
           toast(t("settings.themeChanged") || "Тема изменена");
         }

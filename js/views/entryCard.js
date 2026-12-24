@@ -1,6 +1,6 @@
 // Карточка упражнения с сетами. Используется и в активной тренировке, и в редактировании истории.
 import { h, icon, iconBtn, fmtNum, parseNum, toast, haptic, showUndoSnackbar } from "../ui.js";
-import { state, getExercise, stepFor, unitLabel, warmupSymbol } from "../store.js";
+import { state, getExercise, stepFor, unitLabel, fmtWeight, warmupSymbol } from "../store.js";
 import { effectiveWeightKg, toKg, epley, MAX_E1RM_REPS } from "../metrics.js";
 import { openExerciseHistory } from "./exercises.js";
 import { t, isEn, localizeHintString } from "../i18n.js";
@@ -96,8 +96,11 @@ export function entryCard(entry, ctx) {
     }
   }
 
-  function stepper(set, key, stepSize, placeholder, label, min = 0) {
-    const inp = h("input", { type: "text", inputmode: "decimal", autocomplete: "off", enterkeyhint: "done", value: fmtNum(set[key]), placeholder, "aria-label": label });
+  function stepper(set, key, stepSize, placeholder, label) {
+    // Повторы — целые; у веса два знака после запятой. Верхняя граница отсекает опечатки вроде «8080».
+    const clean = v => v === null ? null
+      : key === "reps" ? Math.min(999, Math.max(0, Math.trunc(v))) : Math.min(2000, Math.max(0, round(v)));
+    const inp = h("input", { type: "text", inputmode: key === "reps" ? "numeric" : "decimal", autocomplete: "off", enterkeyhint: "done", value: fmtNum(set[key]), placeholder, "aria-label": label });
     if (key === "weight") weightInputs.set(set, inp);
     if (key === "reps") repsInputs.set(set, inp);
     function update(value, syncInput) {
@@ -115,13 +118,14 @@ export function entryCard(entry, ctx) {
     // Select at once, and again after the tap has moved the caret. Typing cancels
     // the second one: it would select the first digit, and the next would erase it.
     let selectTimer = null;
-    inp.addEventListener("input", () => { clearTimeout(selectTimer); update(parseNum(inp.value), false); });
+    inp.addEventListener("input", () => { clearTimeout(selectTimer); update(clean(parseNum(inp.value)), false); });
+    inp.addEventListener("change", () => { inp.value = fmtNum(set[key]); }); // показываем то, что сохранено
     inp.addEventListener("focus", () => {
       inp.select();
       clearTimeout(selectTimer);
       selectTimer = setTimeout(() => inp.select(), 0);
     });
-    const bump = d => update(Math.max(min, round((set[key] ?? 0) + d)), true);
+    const bump = d => update(clean((set[key] ?? 0) + d), true);
 
     // Long-press auto-increment with acceleration
     const setupAutoIncrement = (btn, delta) => {
@@ -401,7 +405,7 @@ export function entryCard(entry, ctx) {
   const rawHint = (entry.sets.find(s => s.hint) || {}).hint || "";
   const firstHint = rawHint ? localizeHintString(rawHint) : "";
   const subParts = [];
-  if (isBw && state.settings.bodyweightKg) subParts.push(t("entry.bwSub", { bw: fmtNum(state.settings.bodyweightKg) }));
+  if (isBw && state.settings.bodyweightKg) subParts.push(t("entry.bwSub", { bw: fmtWeight(state.settings.bodyweightKg).replace(" ", "\u00A0") }));
   if (entry.targetReps) subParts.push(t("entry.targetSub", { target: entry.targetReps }));
   if (entry.programNote) subParts.push(entry.programNote);
   else if (firstHint) subParts.push(firstHint);

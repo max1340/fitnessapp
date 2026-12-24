@@ -1,5 +1,5 @@
 import { keepCopy, forgetCopies } from "./backups.js";
-import { convertWeight } from "./metrics.js";
+import { convertWeight, fromKg, formatNum } from "./metrics.js";
 ﻿// Хранилище состояния в памяти поверх Firebase Realtime Database + локального офлайн-кэша.
 // Аккаунт = пользователь Firebase Auth; все данные и локальные ключи привязаны к uid.
 import {
@@ -14,7 +14,7 @@ import { t, detectDefaultLang, setLang, isEn, localizeExercise, localizeProgram,
 
 export { saveDoc } from "./db.js";
 
-export const APP_VERSION = "1.2.0";
+export const APP_VERSION = "1.2.1";
 
 const COLLECTIONS = ["exercises", "programs", "sessions", "meta"];
 /** Нечувствительные настройки внешнего вида на устройстве (язык/тема) — для экрана входа до авторизации. */
@@ -145,13 +145,13 @@ export async function registerNewProfile({ email, password, displayName, setting
 
   // Применяем выбранные в онбординге настройки
   const mergedSettings = { ...DEFAULT_SETTINGS, ...state.settings, ...settingsPatch };
-  if (bodyweightKg && bodyweightKg > 0) mergedSettings.bodyweightKg = Math.round(Number(bodyweightKg) * 10) / 10;
+  if (bodyweightKg && bodyweightKg > 0) mergedSettings.bodyweightKg = Math.round(Number(bodyweightKg) * 100) / 100;
   state.settings = mergedSettings;
   setLang(state.settings.lang);
   lsSetUser(u.uid, "settings", JSON.stringify(state.settings));
   writeDevicePrefs(state.settings);
 
-  // Загружаем общую базу упражнений в профиль
+  // Загружаем общую базу упражнений в профиль (в единицах пользователя)
   seedCommonExercises();
 
   if (bodyweightKg && bodyweightKg > 0) {
@@ -169,7 +169,7 @@ export async function registerNewProfile({ email, password, displayName, setting
     });
   }
 
-  saveDoc("meta", { id: "init", createdAt: Date.now(), catalogVersion: 3 }).catch(console.error);
+  saveDoc("meta", { id: "init", createdAt: Date.now(), catalogVersion: CATALOG_VERSION }).catch(console.error);
   saveDoc("meta", { id: "profile", displayName: u.displayName || "", createdAt: Date.now() }).catch(console.error);
   saveDoc("meta", { id: "settings", ...state.settings }).catch(console.error);
   emit();
@@ -281,6 +281,7 @@ export function init(onProgress) {
   return new Promise(resolve => {
     const serverLoaded = { exercises: false, programs: false, sessions: false, meta: false };
     let autoSeeded = false;
+    let initDoc = null;
     let resolved = false;
 
     flushOfflineQueue(); // очередь уйдёт только в ветку текущего uid и только когда auth готов
@@ -310,8 +311,11 @@ export function init(onProgress) {
       if (!autoSeeded && Object.values(serverLoaded).every(Boolean)) {
         autoSeeded = true;
         dailyBackup(curUser);
-        if (state.exercises.length < COMMON_LIBRARY_EXERCISES.length) {
-          seedCommonExercises();
+        // Библиотеку добавляем один раз на версию каталога: иначе удалённые упражнения возвращались бы при каждом входе.
+        const seeded = Number(initDoc?.catalogVersion) >= CATALOG_VERSION;
+        if (!state.exercises.length || (!seeded && state.exercises.length < COMMON_LIBRARY_EXERCISES.length)) seedCommonExercises();
+        if (!seeded) {
+          saveDoc("meta", { createdAt: Date.now(), ...initDoc, id: "init", catalogVersion: CATALOG_VERSION }).catch(console.error);
         }
         mergeSharedExercisesIntoState(state.sharedExercises);
       }
@@ -321,6 +325,7 @@ export function init(onProgress) {
       const unsub = watchCollection(name, (docs, fromCache, pending) => {
         if (getSpaceUser() !== curUser) return;
         if (name === "meta") {
+          initDoc = docs.find(d => d.id === "init") || null;
           const s = docs.find(d => d.id === "settings");
           if (s) {
             const { id, ...rest } = s;
@@ -414,7 +419,7 @@ export function updateSettings(patch) {
 }
 
 export function logBodyweight(weightKg) {
-  const w = Math.round(Number(weightKg) * 10) / 10;
+  const w = Math.round(Number(weightKg) * 100) / 100; // сотые нужны, чтобы вес в фунтах не «уплывал»
   if (!(w > 0)) return;
   const now = Date.now();
   const dayStr = tm => new Date(tm).toDateString();
@@ -548,6 +553,8 @@ export function lastValues(programId, ex) {
 
 /* ---------- Стартовые данные и общая библиотека упражнений ---------- */
 const REST_DEFAULT = 210;
+/** Поднимите, когда добавите упражнения в библиотеку: их получат аккаунты с меньшей версией и неполным списком. */
+const CATALOG_VERSION = 4;
 const mkEx = (id, name, muscleGroup, startWeight = null, startReps = [], extra = {}) => ({
   id, name, muscleGroup, unit: "kg", defaultSets: 3, defaultRestSec: REST_DEFAULT, note: "",
   startWeight, startReps, isBodyweight: false, archived: false, ...extra
@@ -557,10 +564,10 @@ export const BASE_7_EXERCISES_CLEAN = [
   mkEx("seed-pullups", "Подтягивания", "Спина", null, [], { isBodyweight: true }),
   mkEx("seed-tbar", "Т-гриф широким хватом", "Спина"),
   mkEx("seed-dbpress", "Жим гантелей", "Грудь"),
-  mkEx("seed-biceps", "Гантели", "Бицепс"),
-  mkEx("seed-tri-long", "Cable Overhead Extension", "Трицепс (Long)"),
-  mkEx("seed-tri-lat", "Cable Lateral Head (разгибания)", "Трицепс (Lateral)"),
-  mkEx("seed-delts", "Кабель", "Средняя дельта", null, [], { unit: "lb" })
+  mkEx("seed-biceps", "Сгибания рук с гантелями", "Бицепс"),
+  mkEx("seed-tri-long", "Разгибания из-за головы на блоке", "Трицепс (Long)"),
+  mkEx("seed-tri-lat", "Разгибания рук на блоке", "Трицепс (Lateral)"),
+  mkEx("seed-delts", "Махи в сторону на блоке", "Средняя дельта")
 ];
 
 export const EXTRA_LIBRARY_EXERCISES = [
@@ -624,7 +631,7 @@ export function seedCommonExercises() {
   const items = [];
   for (const raw of getCommonCatalogLocalized()) {
     if (!getExercise(raw.id)) {
-      const e = localizeExercise({ ...raw, unit: raw.unit || state.settings.defaultUnit || "kg", defaultRestSec: state.settings.restSec || REST_DEFAULT });
+      const e = localizeExercise({ ...raw, unit: userUnit(), defaultRestSec: state.settings.restSec || REST_DEFAULT });
       items.push(["exercises", e]);
       state.exercises.push(e);
     }
@@ -790,5 +797,8 @@ export function wipeAll() {
 }
 
 export const unitLabel = u => (u === "lb" ? "lb" : t("store.unitKg"));
+/** Единицы из настроек: в них показываются вес тела и общий объём. */
+export const userUnit = () => (state.settings.defaultUnit === "lb" ? "lb" : "kg");
+export const fmtWeight = (kg, digits = 1) => `${formatNum(fromKg(kg, userUnit()), digits)} ${unitLabel(userUnit())}`;
 export const warmupSymbol = () => t("store.warmupSym");
 export function stepFor(unit) { return unit === "lb" ? Number(state.settings.stepLb) || 5 : Number(state.settings.stepKg) || 2.5; }

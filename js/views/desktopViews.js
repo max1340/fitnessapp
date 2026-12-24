@@ -5,18 +5,28 @@ import {
   state, saveProgram, deleteProgram, saveExercise, getExercise, getProgram,
   exportData, downloadCsv, subscribe, getSession,
   activeSession, updateSettings, logBodyweight, deleteAccount, logoutProfile, uid,
-  COMMON_LIBRARY_EXERCISES
+  COMMON_LIBRARY_EXERCISES, unitLabel, userUnit, fmtWeight
 } from "../store.js";
 import { h, clear, icon, toast, showUndoSnackbar, sheet, confirmDialog, fmtRest, haptic } from "../ui.js";
-import { liSeries, isCounted, MAX_E1RM_REPS, convertWeight, entryVolume, entryE1rm, epley, effectiveWeightKg, sessionStats } from "../metrics.js";
-import { t, getLang, isEn, MONTHS, tMuscle } from "../i18n.js";
+import { liSeries, isCounted, MAX_E1RM_REPS, convertWeight, entryVolume, entryE1rm, epley, effectiveWeightKg, sessionStats, fromKg } from "../metrics.js";
+import { t, getLang, isEn, MONTHS, tMuscle, plural as pluralize } from "../i18n.js";
 import { sharedState } from "../shell.js";
 import { ensureExerciseInStore, PROGRAM_TEMPLATES } from "./programs.js";
 import { pickExercise, openExerciseForm } from "./exercises.js";
 import { applyTheme } from "./settings.js";
-import { mapMuscleToZones } from "../bodyMap.js";
+import { mapMuscleToZones, movement, LEG_ZONES } from "../bodyMap.js";
 
 const tr = (ru, en) => isEn() ? en : ru;
+/** Объём с разделителем тысяч — в единицах из настроек. */
+const volText = kg => `${formatNumber(Math.round(fromKg(kg, userUnit())))} ${unitLabel(userUnit())}`;
+const setsText = n => tr(`${n} ${pluralize(n, "сет", "сета", "сетов")}`, `${n} ${n === 1 ? "set" : "sets"}`);
+const minText = n => !n ? "—" : n >= 60
+  ? tr(`${Math.floor(n / 60)} ч ${n % 60} мин`, `${Math.floor(n / 60)} h ${n % 60} min`)
+  : tr(`${n} мин`, `${n} min`);
+const editorMeta = (min, exercises, sets) => tr(
+  `≈ ${min} мин · ${exercises} упр. · ${setsText(sets)} · пересчитывается автоматически`,
+  `≈ ${min} min · ${exercises} ex. · ${setsText(sets)} · updates automatically`);
+const sessionMinutes = s => s.durationMin || Math.max(0, Math.round((s.finishedAt - s.startedAt) / 60000)) || 0;
 
 /* ---------- Обновление открытого раздела и устаревшие редакторы ---------- */
 
@@ -87,27 +97,8 @@ function staleBar(text, actions) {
 }
 
 /* ---------- Мышечные группы ---------- */
-/** Зоны тела по названию группы. Трицепс и дельты разбираются раньше: «Трицепс (Lateral)» и «Side lateral» содержат «lat». */
-function muscleZones(muscle) {
-  const m = String(muscle || "").toLowerCase();
-  if (m.includes("трицепс") || m.includes("tricep")) return ["triceps"];
-  if (m.includes("дельт") || m.includes("delt") || m.includes("плеч") || m.includes("shoulder")) {
-    return m.includes("задн") || m.includes("rear") ? ["rear_delts"] : ["delts_front", "rear_delts"];
-  }
-  return mapMuscleToZones(m);
-}
-const PULL_ZONES = ["back", "traps", "biceps", "rear_delts"];
-const PUSH_ZONES = ["chest", "triceps", "delts_front"];
-const LEG_ZONES = ["quads", "hamstrings", "glutes", "calves_f", "calves_b"];
 /** Тяга/жим считаются балансом, пока одна сторона превышает другую не более чем в полтора раза. */
 const BALANCE_RATIO = 1.5;
-function movement(muscle) {
-  const zones = muscleZones(muscle);
-  if (zones.some(z => PUSH_ZONES.includes(z))) return "push";
-  if (zones.some(z => PULL_ZONES.includes(z))) return "pull";
-  return zones.some(z => LEG_ZONES.includes(z)) ? "legs" : null;
-}
-
 /* ==========================================================================
    1. ПРОГРАММЫ (КОНСТРУКТОР) — MASTER-DETAIL
    ========================================================================== */
@@ -281,7 +272,7 @@ export function renderDesktopPrograms() {
         }
       },
         h("b", {}, p.name),
-        h("span", {}, `${exCount} упр. · ${totalSets} сетов · ≈ ${estMin} мин`),
+        h("span", {}, tr(`${exCount} упр. · ${setsText(totalSets)} · ≈ ${estMin} мин`, `${exCount} ex. · ${setsText(totalSets)} · ≈ ${estMin} min`)),
         h("span", {}, lastDoneStr)
       );
 
@@ -368,7 +359,7 @@ export function renderDesktopPrograms() {
 
     // Live meta string
     const edMeta = h("div", { class: "edMeta" },
-      `≈ ${estMin} мин · ${exCount} упр. · ${totalSets} сетов · пересчитывается автоматически`
+      editorMeta(estMin, exCount, totalSets)
     );
 
     // Segmented tabs: Упражнения N | Баланс | Шаблоны
@@ -412,7 +403,7 @@ export function renderDesktopPrograms() {
         panelContainer.append(buildExercisesPanel(p, () => {
           isDirty = true;
           updateStatus();
-          edMeta.textContent = `≈ ${Math.round(p.items.reduce((n,x) => n + (x.sets || 3) * 3.5 + 1.5, 0))} мин · ${p.items.length} упр. · ${p.items.reduce((acc, it) => acc + (it.sets || 3), 0)} сетов · пересчитывается автоматически`;
+          edMeta.textContent = editorMeta(Math.round(p.items.reduce((n,x) => n + (x.sets || 3) * 3.5 + 1.5, 0)), p.items.length, p.items.reduce((acc, it) => acc + (it.sets || 3), 0));
           tabExercises.textContent = isEn() ? `Exercises ${p.items.length}` : `Упражнения ${p.items.length}`;
         }, addItem));
       } else if (sharedState.programEditorTab === "balance") {
@@ -524,7 +515,7 @@ function buildExercisesPanel(program, onDirty, onAdd) {
 
   items.forEach((it, idx) => {
     it._key = it._key || uid();
-    const ex = getExercise(it.exerciseId) || { name: it.name || "Упражнение", muscleGroup: it.muscleGroup || "Общее" };
+    const ex = getExercise(it.exerciseId) || { name: it.name || tr("Упражнение", "Exercise"), muscleGroup: it.muscleGroup || tr("Общее", "General") };
     const isOpen = sharedState.expandedExerciseKeys.has(it._key);
 
     const row = h("div", { class: "exRow" + (isOpen ? " open" : "") });
@@ -614,7 +605,7 @@ function buildExercisesPanel(program, onDirty, onAdd) {
     const plusBtn = h("button", {
       type: "button",
       onclick: () => {
-        it.sets = (it.sets || 3) + 1;
+        it.sets = Math.min(20, (it.sets || 3) + 1);
         setsVal.textContent = String(it.sets);
         sumSpan.textContent = `${it.sets} × ${it.targetReps || "8-10"}`;
         onDirty();
@@ -764,7 +755,7 @@ function buildBalancePanel(program) {
   let totalSets = 0;
   items.forEach(it => {
     const ex = getExercise(it.exerciseId) || {};
-    const mg = ex.muscleGroup || it.muscleGroup || "Другое";
+    const mg = ex.muscleGroup || it.muscleGroup || t("common.other");
     const s = it.sets || 3;
     muscleSets[mg] = (muscleSets[mg] || 0) + s;
     totalSets += s;
@@ -778,8 +769,8 @@ function buildBalancePanel(program) {
 
   const figuresBox = h("div", {},
     h("div", { style: "display:flex;justify-content:space-around" },
-      createBodySvgFront(muscleSets),
-      createBodySvgBack(muscleSets)
+      createBodySvg(muscleSets, false),
+      createBodySvg(muscleSets, true)
     ),
     h("div", { style: "display:flex;justify-content:space-around;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--ink3);font-weight:600;margin-top:4px" },
       h("span", {}, isEn() ? "front" : "спереди"),
@@ -796,7 +787,7 @@ function buildBalancePanel(program) {
       const pct = totalSets > 0 ? Math.round((cnt / totalSets) * 100) : 0;
       const barTop = h("div", { class: "barTop" },
         h("span", {}, mg),
-        h("b", {}, `${cnt} сет. · ${pct}%`)
+        h("b", {}, `${setsText(cnt)} · ${pct}%`)
       );
       const fillBar = h("div", {
         class: "fill" + (i === 0 ? " top" : ""),
@@ -1034,9 +1025,9 @@ export function renderDesktopProgress() {
   // KPI 2: Общий тоннаж (span 3)
   const kpi2 = h("div", { class: "card sp3 kpi" },
     h("div", { class: "lab" }, t("progress.kpiVolume") || "Общий тоннаж"),
-    h("div", { class: "val" }, `${formatNumber(Math.round(totalTonnage))}`, h("i", {}, isEn() ? "kg" : "кг")),
+    h("div", { class: "val" }, formatNumber(Math.round(fromKg(totalTonnage, userUnit()))), h("i", {}, unitLabel(userUnit()))),
     h("div", { class: "foot" },
-      h("span", {}, isEn() ? `avg: ${formatNumber(avgTonnage)} / wkt` : `средний: ${formatNumber(avgTonnage)} / трен.`),
+      h("span", {}, tr(`средний: ${volText(avgTonnage)}`, `avg: ${volText(avgTonnage)}`)),
       createSparklineSvg(weeklyTonnage.some(v => v > 0) ? weeklyTonnage : [0, 0, 0, 0, 0, Math.round(totalTonnage)])
     )
   );
@@ -1111,8 +1102,8 @@ export function renderDesktopProgress() {
     prList.slice(0, 6).forEach(pr => {
       const row = h("div", { class: "tblRow" },
         h("span", {}, pr.name),
-        h("b", {}, `${pr.weight} кг × ${pr.reps}`),
-        h("span", {}, `e1RM ${Math.round(pr.e1rm)} кг`)
+        h("b", {}, `${fmtWeight(pr.weight, 2)} × ${pr.reps}`),
+        h("span", {}, `e1RM ${fmtWeight(pr.e1rm, 0)}`)
       );
       cardPr.append(row);
     });
@@ -1122,19 +1113,20 @@ export function renderDesktopProgress() {
   const topExercises = getTopExercises(doneSessions);
   let activeExId = sharedState.progressExerciseId || topExercises[0]?.id;
 
-  const exChips = h("div", { class: "chips", style: "margin-bottom:10px" });
+  const exChips = h("div", { class: "chips", style: "margin-bottom:10px;flex-wrap:wrap" });
   topExercises.slice(0, 4).forEach(ex => {
     const isSel = ex.id === activeExId;
     const b = h("button", {
       type: "button",
       class: "chip" + (isSel ? " on" : ""),
+      title: ex.name,
       onclick: () => {
         activeExId = ex.id;
         sharedState.progressExerciseId = ex.id;
         exChips.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
         renderExerciseChart();
       }
-    }, ex.name.split(" ")[0]);
+    }, ex.name.length > 26 ? ex.name.slice(0, 25).trimEnd() + "…" : ex.name);
     exChips.append(b);
   });
 
@@ -1151,7 +1143,7 @@ export function renderDesktopProgress() {
     exChartBox,
     h("div", { style: "display:flex;gap:16px;font-size:12px;color:var(--ink3);margin-top:6px" },
       h("span", {}, "— e1RM"),
-      h("span", {}, "--- объём")
+      h("span", {}, tr("--- объём", "--- volume"))
     )
   );
 
@@ -1208,7 +1200,7 @@ function openMuscleBreakdownDrawer(muscleMap) {
     content.append(h("div", { class: "tblRow" },
       h("span", {}, m),
       h("b", {}, `${pct}%`),
-      h("span", {}, `${Math.round(v)} кг`)
+      h("span", {}, volText(v))
     ));
   });
 
@@ -1231,8 +1223,8 @@ export function renderDesktopHistory() {
   // Topbar
   const title = h("h1", {}, t("nav.history") || "История");
   const countSub = h("span", { class: "sub" }, isEn()
-    ? `${doneSessions.length} workouts · ${formatNumber(Math.round(totalTonnage))} kg total`
-    : `${doneSessions.length} тренировок · ${formatNumber(Math.round(totalTonnage))} кг суммарно`);
+    ? `${doneSessions.length} ${doneSessions.length === 1 ? "workout" : "workouts"} · ${volText(totalTonnage)} total`
+    : `${doneSessions.length} ${pluralize(doneSessions.length, "тренировка", "тренировки", "тренировок")} · ${volText(totalTonnage)} суммарно`);
   const spacer = h("span", { class: "spacer" });
   const exportCsvBtn = h("button", {
     type: "button",
@@ -1297,7 +1289,6 @@ export function renderDesktopHistory() {
         : `${exCount} ${pluralize(exCount, "упражнение", "упражнения", "упражнений")}`;
 
       const sessionVol = sessionStats(s).volume;
-      const durMin = s.durationMin || Math.round((s.finishedAt - s.startedAt) / 60000) || 45;
 
       const row = h("button", {
         type: "button",
@@ -1314,8 +1305,8 @@ export function renderDesktopHistory() {
           h("span", {}, `${progName} · ${exCountStr}`)
         ),
         h("span", { class: "m" },
-          `${formatNumber(Math.round(sessionVol))} кг`,
-          h("span", {}, `${durMin} мин`)
+          volText(sessionVol),
+          h("span", {}, minText(sessionMinutes(s)))
         )
       );
 
@@ -1380,13 +1371,11 @@ export function renderDesktopHistory() {
     // miniKpi 4 tiles
     const sVol = sessionStats(session).volume;
     const sSets = (session.entries || []).reduce((n, e) => n + (e.sets || []).filter(isCounted).length, 0);
-    const durMin = session.durationMin || Math.round((session.finishedAt - session.startedAt) / 60000) || 45;
-    const durStr = durMin >= 60 ? `${Math.floor(durMin / 60)} ч ${durMin % 60} мин` : `${durMin} мин`;
 
     const index = loadPoints(doneSessions).find(p => p.session.id === session.id)?.li;
     const miniKpi = h("div", { class: "miniKpi" },
-      h("div", {}, h("span", {}, isEn() ? "Volume" : "Объём"), h("b", {}, `${formatNumber(Math.round(sVol))} кг`)),
-      h("div", {}, h("span", {}, isEn() ? "Time" : "Время"), h("b", {}, durStr)),
+      h("div", {}, h("span", {}, isEn() ? "Volume" : "Объём"), h("b", {}, volText(sVol))),
+      h("div", {}, h("span", {}, isEn() ? "Time" : "Время"), h("b", {}, minText(sessionMinutes(session)))),
       h("div", {}, h("span", {}, isEn() ? "Sets" : "Сетов"), h("b", {}, String(sSets))),
       h("div", {}, h("span", {}, isEn() ? "Index" : "Индекс"), h("b", {}, index == null ? "—" : String(Math.round(index))))
     );
@@ -1395,7 +1384,7 @@ export function renderDesktopHistory() {
 
     // Таблица сетов по упражнениям
     (session.entries || []).forEach(entry => {
-      const ex = getExercise(entry.exerciseId) || { name: entry.exerciseName || entry.name || "Упражнение", muscleGroup: entry.muscleGroup || "" };
+      const ex = getExercise(entry.exerciseId) || { name: entry.exerciseName || entry.name || tr("Упражнение", "Exercise"), muscleGroup: entry.muscleGroup || "" };
       let bestW = 0, bestR = 0;
       (entry.sets || []).forEach(st => {
         if (isCounted(st) && addedKg(st, entry) > bestW) {
@@ -1407,7 +1396,7 @@ export function renderDesktopHistory() {
       const setNameRow = h("div", { class: "setName" },
         h("b", {}, ex.name),
         h("span", {}, ex.muscleGroup),
-        bestW > 0 ? h("b", { class: "best" }, isEn() ? `best ${bestW} kg × ${bestR}` : `лучш. ${bestW} кг × ${bestR}`) : null
+        bestW > 0 ? h("b", { class: "best" }, `${tr("лучш.", "best")} ${fmtWeight(bestW, 2)} × ${bestR}`) : null
       );
       rightCard.append(setNameRow);
 
@@ -1415,7 +1404,7 @@ export function renderDesktopHistory() {
         if (!st.done) return;
         const setTxt = h("div", { class: "setTxt" },
           h("span", {}, String(sIdx + 1)),
-          h("span", {}, `${addedKg(st, entry)} кг`),
+          h("span", {}, fmtWeight(addedKg(st, entry), 2)),
           h("span", {}, String(st.reps || 0)),
           h("span", { class: "ok" }, "✓")
         );
@@ -1542,7 +1531,7 @@ export function renderDesktopExercises() {
   let exercises = activeExercises();
 
   // Muscle groups: стандартные по зонам тела, остальные (свои) — отдельными карточками
-  const byZone = (...zones) => m => muscleZones(m).some(z => zones.includes(z));
+  const byZone = (...zones) => m => mapMuscleToZones(m).some(z => zones.includes(z));
   const baseGroups = [
     { id: "Грудь", nameRu: "Грудь", nameEn: "Chest", match: byZone("chest") },
     { id: "Спина", nameRu: "Спина", nameEn: "Back", match: byZone("back", "traps") },
@@ -1744,7 +1733,7 @@ export function renderDesktopExercises() {
       h("b", { style: "font-size:19px" }, exercise.name),
       h("span", { class: "tag" }, exercise.muscleGroup),
       h("span", { class: "spacer" }),
-      prWeight > 0 ? h("span", { class: "tag", style: "background:var(--ink);color:var(--sheet)" }, `PR ${prWeight} кг × ${prReps}`) : null
+      prWeight > 0 ? h("span", { class: "tag", style: "background:var(--ink);color:var(--sheet)" }, `PR ${fmtWeight(prWeight, 2)} × ${prReps}`) : null
     );
 
     // SVG Chart e1RM
@@ -1773,8 +1762,8 @@ export function renderDesktopExercises() {
 
         const row = h("div", { class: "tblRow" },
           h("span", {}, dateStr),
-          h("b", {}, `${bestW} кг × ${bestR}`),
-          h("span", {}, `объём ${Math.round(vol)} кг`)
+          h("b", {}, `${bestW > 0 ? fmtWeight(bestW, 2) : tr("свой вес", "bodyweight")} × ${bestR}`),
+          h("span", {}, `${tr("объём", "volume")} ${volText(vol)}`)
         );
         recentsBox.append(row);
       });
@@ -2103,14 +2092,14 @@ export function renderDesktopSettings() {
           }
         );
       }
-    }, u === "kg" ? (isEn() ? "kg" : "кг") : "lb");
+    }, unitLabel(u));
     unitSeg.append(b);
   });
 
   const rowUnits = h("div", { class: "row" },
     h("span", { class: "lab" },
       h("b", {}, isEn() ? "Weight units" : "Единицы веса"),
-      h("span", {}, isEn() ? "Recalculates across all screens" : "Пересчитает отображение во всех экранах")
+      h("span", {}, t("settings.defaultUnitsSub"))
     ),
     unitSeg
   );
@@ -2131,8 +2120,9 @@ export function renderDesktopSettings() {
     type: "button",
     onclick: () => {
       const cur = state.settings.restSec || 210;
-      updateSettings({ restSec: cur + 15 });
-      restVal.textContent = fmtRest(cur + 15);
+      const next = Math.min(600, cur + 15);
+      updateSettings({ restSec: next });
+      restVal.textContent = fmtRest(next);
     }
   }, "+");
 
@@ -2455,7 +2445,7 @@ function createLoadIndexSvg(sessions, filtered) {
     activeDot.setAttribute("cx", String(getX(p.idx)));
     activeDot.setAttribute("cy", String(getY(p.li)));
 
-    midLabel.textContent = [p.label, p.program, p.volume.toLocaleString() + (isEn() ? " kg" : " кг")].filter(Boolean).join(" · ");
+    midLabel.textContent = [p.label, p.program, volText(p.volume)].filter(Boolean).join(" · ");
     rightLabel.textContent = (isEn() ? "Index " : "Индекс ") + p.li;
   };
 
@@ -2587,8 +2577,8 @@ function createExerciseProgressSvg(sessions, exerciseId) {
 
     const d = new Date(p.t);
     const dateStr = `${d.getDate()} ${getMonthName(d.getMonth())}`;
-    const bestSet = p.bestW > 0 ? `лучший: ${p.bestW} кг × ${p.bestR}` : "";
-    caption.innerHTML = `<span style="font-weight:600;color:var(--ink);">${dateStr} · e1RM: ${p.e1rm} кг ${bestSet ? "· " + bestSet : ""}</span><span>объём: ${p.volume.toLocaleString(isEn() ? "en-US" : "ru-RU")} кг</span>`;
+    const bestSet = p.bestW > 0 ? `${tr("лучший", "best")}: ${fmtWeight(p.bestW, 2)} × ${p.bestR}` : "";
+    caption.innerHTML = `<span style="font-weight:600;color:var(--ink);">${dateStr} · e1RM: ${fmtWeight(p.e1rm)} ${bestSet ? "· " + bestSet : ""}</span><span>${tr("объём", "volume")}: ${volText(p.volume)}</span>`;
   };
 
   updateSelection(lastP, points.length - 1);
@@ -2719,8 +2709,8 @@ function createExerciseDetailSvg(historyEntries) {
 
     const d = new Date(p.t);
     const dateStr = `${d.getDate()} ${getMonthName(d.getMonth())}`;
-    const bestSet = p.bestW > 0 ? `подход: ${p.bestW} кг × ${p.bestR}` : "";
-    caption.innerHTML = `<span style="font-weight:600;color:var(--ink);">${dateStr} · e1RM: ${p.e1rm} кг ${bestSet ? "· " + bestSet : ""}</span><span>объём: ${p.volume.toLocaleString(isEn() ? "en-US" : "ru-RU")} кг</span>`;
+    const bestSet = p.bestW > 0 ? `${tr("подход", "set")}: ${fmtWeight(p.bestW, 2)} × ${p.bestR}` : "";
+    caption.innerHTML = `<span style="font-weight:600;color:var(--ink);">${dateStr} · e1RM: ${fmtWeight(p.e1rm)} ${bestSet ? "· " + bestSet : ""}</span><span>${tr("объём", "volume")}: ${volText(p.volume)}</span>`;
   };
 
   updateSelection(lastP, points.length - 1);
@@ -2838,8 +2828,7 @@ function createHeatmapGrid(sessions) {
           tip.textContent = `${fullLabel} · ${isEn() ? "Rest day" : "День отдыха"}`;
         } else {
           const names = daySessions.map(s => s.programName || (isEn() ? "Workout" : "Тренировка")).join(", ");
-          const vStr = Math.round(cellVol).toLocaleString(isEn() ? "en-US" : "ru-RU");
-          tip.textContent = `${fullLabel} · ${daySessions.length} ${pluralize(daySessions.length, "трен.", "трен.", "трен.")} · ${vStr} кг (${names})`;
+          tip.textContent = `${fullLabel} · ${volText(cellVol)} (${names})`;
         }
         tip.style.color = "var(--ink)";
       };
@@ -2862,47 +2851,29 @@ function createHeatmapGrid(sessions) {
   return wrap;
 }
 
-function createBodySvgFront(muscleSets) {
+/** Схематичный силуэт: закрашены группы, на которые в программе есть сеты. */
+function createBodySvg(muscleSets, back) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("width", "110"); svg.setAttribute("viewBox", "0 0 90 140");
-
-  const hasChest = (muscleSets["Грудь"] || 0) > 0;
-  const hasBiceps = (muscleSets["Бицепс"] || 0) > 0;
-  const chestColor = hasChest ? "#0A0A0B" : "#E4E4E9";
-  const armColor = hasBiceps ? "#55555C" : "#E4E4E9";
-
+  const zones = new Set(Object.entries(muscleSets).filter(([, n]) => n > 0).flatMap(([m]) => mapMuscleToZones(m)));
+  const fill = (...names) => names.some(z => zones.has(z)) ? "var(--ink)" : "var(--base)";
+  const pair = (x1, x2, draw) => draw(x1) + draw(x2);
+  const base = "var(--base)";
   svg.innerHTML = `
-    <circle cx="45" cy="13" r="11" fill="#E4E4E9"/>
-    <rect x="28" y="26" width="34" height="48" rx="10" fill="#E4E4E9"/>
-    <rect x="30" y="30" width="14" height="11" rx="5" fill="${chestColor}"/>
-    <rect x="46" y="30" width="14" height="11" rx="5" fill="${chestColor}"/>
-    <rect x="14" y="28" width="11" height="40" rx="5.5" fill="#E4E4E9"/>
-    <rect x="65" y="28" width="11" height="40" rx="5.5" fill="#E4E4E9"/>
-    <ellipse cx="19.5" cy="40" rx="5" ry="8.5" fill="${armColor}"/>
-    <ellipse cx="70.5" cy="40" rx="5" ry="8.5" fill="${armColor}"/>
-    <rect x="30" y="76" width="13" height="54" rx="6.5" fill="#E4E4E9"/>
-    <rect x="47" y="76" width="13" height="54" rx="6.5" fill="#E4E4E9"/>
-  `;
-  return svg;
-}
-
-function createBodySvgBack(muscleSets) {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("width", "110"); svg.setAttribute("viewBox", "0 0 90 140");
-
-  const hasBack = (muscleSets["Спина"] || 0) > 0;
-  const backColor = hasBack ? "#0A0A0B" : "#E4E4E9";
-
-  svg.innerHTML = `
-    <circle cx="45" cy="13" r="11" fill="#E4E4E9"/>
-    <rect x="28" y="26" width="34" height="48" rx="10" fill="#E4E4E9"/>
-    <path d="M30 28h30v25c0 9.5-6.5 15-15 18-8.5-3-15-8.5-15-18z" fill="${backColor}"/>
-    <rect x="14" y="28" width="11" height="40" rx="5.5" fill="#E4E4E9"/>
-    <rect x="65" y="28" width="11" height="40" rx="5.5" fill="#E4E4E9"/>
-    <ellipse cx="19.5" cy="42" rx="5" ry="8.5" fill="#55555C"/>
-    <ellipse cx="70.5" cy="42" rx="5" ry="8.5" fill="#55555C"/>
-    <rect x="30" y="76" width="13" height="54" rx="6.5" fill="#E4E4E9"/>
-    <rect x="47" y="76" width="13" height="54" rx="6.5" fill="#E4E4E9"/>
+    <circle cx="45" cy="13" r="11" fill="${base}"/>
+    <rect x="28" y="26" width="34" height="48" rx="10" fill="${base}"/>
+    ${pair(14, 65, x => `<rect x="${x}" y="28" width="11" height="40" rx="5.5" fill="${base}"/>`)}
+    ${pair(30, 47, x => `<rect x="${x}" y="76" width="13" height="54" rx="6.5" fill="${base}"/>`)}
+    ${pair(19.5, 70.5, x => `<circle cx="${x}" cy="32.5" r="4.5" fill="${fill(back ? "rear_delts" : "delts_front")}"/>`)}
+    ${pair(19.5, 70.5, x => `<ellipse cx="${x}" cy="46" rx="4.5" ry="8" fill="${fill(back ? "triceps" : "biceps")}"/>`)}
+    ${pair(19.5, 70.5, x => `<ellipse cx="${x}" cy="60.5" rx="4" ry="5.5" fill="${fill(back ? "forearms_b" : "forearms_f")}"/>`)}
+    ${back
+      ? `<path d="M30 28h30v25c0 9.5-6.5 13-15 15-8.5-2-15-5.5-15-15z" fill="${fill("back", "traps")}"/>`
+      : pair(30, 46, x => `<rect x="${x}" y="30" width="14" height="11" rx="5" fill="${fill("chest")}"/>`) +
+        `<rect x="38" y="45" width="14" height="24" rx="5" fill="${fill("abs")}"/>`}
+    ${back ? pair(30, 47, x => `<rect x="${x}" y="75" width="13" height="10" rx="5" fill="${fill("glutes")}"/>`) : ""}
+    ${pair(31.5, 48.5, x => `<rect x="${x}" y="${back ? 87 : 79}" width="10" height="${back ? 18 : 26}" rx="5" fill="${fill(back ? "hamstrings" : "quads")}"/>`)}
+    ${pair(32.5, 49.5, x => `<rect x="${x}" y="108" width="8" height="19" rx="4" fill="${fill(back ? "calves_b" : "calves_f")}"/>`)}
   `;
   return svg;
 }
@@ -2919,15 +2890,6 @@ function fmtTime(date) {
   const h = date.getHours();
   const m = date.getMinutes();
   return `${h}:${m < 10 ? "0" : ""}${m}`;
-}
-
-function pluralize(n, one, two, five) {
-  const mod10 = n % 10;
-  const mod100 = n % 100;
-  if (mod100 >= 11 && mod100 <= 19) return five;
-  if (mod10 === 1) return one;
-  if (mod10 >= 2 && mod10 <= 4) return two;
-  return five;
 }
 
 /** Лучший e1RM по каждому упражнению; at/sessionId — когда он поставлен. Сессии идут по возрастанию даты. */
@@ -2957,7 +2919,7 @@ function calcMuscleVolumeMap(sessions) {
   sessions.forEach(s => {
     (s.entries || []).forEach(e => {
       const ex = getExercise(e.exerciseId);
-      const mg = ex?.muscleGroup || e.muscleGroup || "Другое";
+      const mg = ex?.muscleGroup || e.muscleGroup || t("common.other");
       const v = entryVolume(e, s.bodyweightKg);
       map[mg] = (map[mg] || 0) + v;
     });

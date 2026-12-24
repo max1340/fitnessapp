@@ -170,10 +170,23 @@ async function clearNotifications() {
   } catch { /* ignore */ }
 }
 
-function beep() {
+let audioCtx = null;
+/** iPhone разрешает звук только после касания, поэтому контекст готовим при запуске отдыха, а не в момент сигнала. */
+function prepareSound() {
   if (!state.settings.sound) return;
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+    // До сигнала контекст спит: не тратит батарею и не мешает музыке
+    audioCtx.resume?.().then(() => { if (!fired) return audioCtx.suspend(); }).catch(() => {});
+  } catch { /* звука не будет */ }
+}
+
+async function beep() {
+  if (!state.settings.sound) return;
+  try {
+    audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+    const ctx = audioCtx;
+    await ctx.resume();
     const t0 = ctx.currentTime;
     [0, 0.28, 0.56].forEach((d, i) => {
       const o = ctx.createOscillator(), g = ctx.createGain();
@@ -185,9 +198,7 @@ function beep() {
       o.start(t0 + d);
       o.stop(t0 + d + 0.25);
     });
-    setTimeout(() => {
-      try { ctx.close(); } catch {}
-    }, 1000);
+    setTimeout(() => ctx.suspend().catch(() => {}), 1200);
   } catch { /* ignore */ }
 }
 
@@ -242,6 +253,7 @@ export function startRest(sec, lbl = "") {
   clearNotifications();
   pausedLeftMs = 0;
   endAt = Date.now() + sec * 1000; total = sec; label = lbl; fired = false;
+  prepareSound();
   saveTimerState();
   startHeartbeat();
   scheduleSWNotification();

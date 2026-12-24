@@ -174,7 +174,7 @@ export function mapMuscleToZones(muscleGroup) {
   if (m.includes("бицепс бедр") || m.includes("задняя поверхн") || m.includes("hamstring")) return ["hamstrings"];
   if (m.includes("бицепс") || m.includes("bicep")) return ["biceps"];
   if (m.includes("трицепс") || m.includes("tricep")) return ["triceps"];
-  if (m.includes("задняя дельт") || m.includes("задние дельт") || m.includes("rear")) return ["rear_delts"];
+  if (m.includes("rear") || (m.includes("задн") && (m.includes("дельт") || m.includes("плеч")))) return ["rear_delts"];
   if (m.includes("средняя дельт") || m.includes("дельт") || m.includes("плеч") || m.includes("delt") || m.includes("shoulder")) return ["delts_front", "rear_delts"];
   // Без lookbehind: Safari до 16.4 на нём не загрузит весь модуль.
   if (m.includes("пресс") || /(^|[^а-яё])кора?($|[^а-яё])/.test(m) || m.includes("abs") || m.includes("core")) return ["abs"];
@@ -183,6 +183,17 @@ export function mapMuscleToZones(muscleGroup) {
   if (m.includes("квадр") || m.includes("quad")) return ["quads"];
   if (m.includes("ног") || m.includes("бедр") || m.includes("leg")) return ["quads", "hamstrings", "glutes"];
   return [];
+}
+
+export const LEG_ZONES = ["quads", "hamstrings", "glutes", "calves_f", "calves_b"];
+const PULL_ZONES = ["back", "traps", "biceps", "rear_delts"];
+const PUSH_ZONES = ["chest", "triceps", "delts_front"];
+/** Жим, тяга или ноги — для анализа программы. null, если группа не относится ни к чему (пресс, предплечья). */
+export function movement(muscleGroup) {
+  const zones = mapMuscleToZones(muscleGroup);
+  if (zones.some(z => PUSH_ZONES.includes(z))) return "push";
+  if (zones.some(z => PULL_ZONES.includes(z))) return "pull";
+  return zones.some(z => LEG_ZONES.includes(z)) ? "legs" : null;
 }
 
 /** Нейтральный контур силуэта (голова, шея, кисти, стопы, внешняя граница). */

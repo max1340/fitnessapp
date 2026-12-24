@@ -1,7 +1,7 @@
 import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtShortDate, toLocalInput, fromLocalInput, parseNum, icon, iconBtn, haptic } from "../ui.js";
-import { state, downloadCsv, unitLabel, getExercise } from "../store.js";
+import { state, downloadCsv, fmtWeight, getExercise } from "../store.js";
 import { editHistory } from "./recovery.js";
-import { sessionStats, formatNum } from "../metrics.js";
+import { sessionStats } from "../metrics.js";
 import { entryCard } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
 import { buildEntry, showSummary, openSessionShare } from "./workout.js";
@@ -75,7 +75,6 @@ function buildHeatmap(doneItems, onOpenSession, matchIds) {
   let count12w = 0;
   let match12w = 0;
   let selectedCell = null;
-  const kg = unitLabel("kg");
 
   for (let w = 0; w < WEEKS; w++) {
     const colMon = new Date(startMon);
@@ -114,7 +113,7 @@ function buildHeatmap(doneItems, onOpenSession, matchIds) {
           clear(caption);
           if (!sessions.length) {
             caption.append(h("div", { class: "heat-selected-box" },
-              h("strong", {}, fmtDate(ts, true)),
+              h("strong", {}, fmtDate(ts)),
               h("span", { class: "muted small", style: "display:block; margin-top:2px" }, t("history.noWorkoutsOnDate", { date: "" }).replace(/^[\s·—]+/, ""))
             ));
           } else {
@@ -126,12 +125,12 @@ function buildHeatmap(doneItems, onOpenSession, matchIds) {
                 onclick: () => onOpenSession(s)
               },
                 h("span", { class: "heat-sess-name" }, s.programName),
-                h("span", { class: "heat-sess-meta" }, `${formatNum(st.volume, 0)} ${kg}`),
-                icon("chevron-right", 14)
+                h("span", { class: "heat-sess-meta" }, fmtWeight(st.volume, 0)),
+                icon("chevronRight", 14)
               );
             });
             caption.append(h("div", { class: "heat-selected-box" },
-              h("strong", {}, fmtDate(ts, true)),
+              h("strong", {}, fmtDate(ts)),
               h("div", { class: "heat-sessions-list", style: "margin-top:6px" }, ...dayCards)
             ));
           }
@@ -153,9 +152,9 @@ function buildHeatmap(doneItems, onOpenSession, matchIds) {
 
   const legend = h("div", { class: "heat-legend" },
     h("small", { class: "muted" }, t("history.less")),
-    h("span", { class: "heat-cell lvl-1", style: "width:10px; height:10px; display:inline-block" }),
-    h("span", { class: "heat-cell lvl-2", style: "width:10px; height:10px; display:inline-block" }),
-    h("span", { class: "heat-cell lvl-3", style: "width:10px; height:10px; display:inline-block" }),
+    h("span", { class: "heat-cell active lvl-1" }),
+    h("span", { class: "heat-cell active lvl-2" }),
+    h("span", { class: "heat-cell active lvl-3" }),
     h("small", { class: "muted" }, t("history.more"))
   );
 
@@ -169,10 +168,8 @@ function buildHeatmap(doneItems, onOpenSession, matchIds) {
       h("div", { class: "heat-wrap-top" }, h("div", { class: "heat-days-spacer" }), monthsRow),
       h("div", { class: "heat-wrap" }, daysLabels, grid)
     ),
-    h("div", { class: "row gap", style: "justify-content:space-between; align-items:center; margin-top:4px" },
-      caption,
-      legend
-    )
+    legend,
+    caption
   );
 }
 
@@ -211,7 +208,7 @@ function openEditor(original) {
     h("div", { class: "hist-open-head" },
       h("div", { class: "hist-open-title-row" },
         h("strong", { class: "hist-open-prog" }, s.programName),
-        h("span", { class: "ex-group-badge" }, `${formatNum(sessionStats(s).volume, 0)} ${unitLabel("kg")}`)),
+        h("span", { class: "ex-group-badge" }, fmtWeight(sessionStats(s).volume, 0))),
       h("div", { class: "row gap hist-open-actions" },
         h("button", {
           class: "btn primary small grow",
@@ -245,7 +242,7 @@ function sessionCard(s) {
     h("button", { class: "card-main grow", type: "button", onclick: () => openEditor(s) },
       h("strong", {}, s.programName),
       h("small", { class: "muted" }, `${fmtDate(s.startedAt, true)} · ${s.durationMin ?? "?"} ${t("workout.minUnit")}`),
-      h("small", { class: "muted" }, t("history.cardSetsVol", { sets, vol: formatNum(st.volume, 0) }))),
+      h("small", { class: "muted" }, t("history.cardSetsVol", { sets, vol: fmtWeight(st.volume, 0) }))),
     iconBtn("share", t("history.summaryBtnAria"), () => showSummary(s)),
     iconBtn("trash", t("history.deleteBtn"), async () => {
       if (await confirmDialog(t("history.deleteItemConfirm", { name: s.programName, date: fmtDate(s.startedAt) }), { ok: t("common.delete"), danger: true })) {

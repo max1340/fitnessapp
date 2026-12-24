@@ -1,9 +1,10 @@
-import { h, clear, sheet, confirmDialog, toast, parseNum, fmtRest, icon, iconBtn, enableDragSort, haptic, showUndoSnackbar } from "../ui.js";
-import { state, saveProgram, deleteProgram, getExercise, activeSession, uid, saveExercise, COMMON_LIBRARY_EXERCISES } from "../store.js";
+import { h, clear, sheet, confirmDialog, toast, parseNum, fmtRest, icon, iconBtn, enableDragSort, haptic, showUndoSnackbar, dismissUndo } from "../ui.js";
+import { movement } from "../bodyMap.js";
+import { state, saveProgram, deleteProgram, getExercise, activeSession, uid, saveExercise, COMMON_LIBRARY_EXERCISES, userUnit } from "../store.js";
 import { pickExercise } from "./exercises.js";
 import { startSession } from "./workout.js";
 import { renderBodyMap } from "../bodyMap.js";
-import { t, isEn } from "../i18n.js";
+import { t, isEn, plural } from "../i18n.js";
 
 export const PROGRAM_TEMPLATES = [
   {
@@ -111,7 +112,7 @@ export function ensureExerciseInStore(exDef) {
       id: exDef.exerciseId,
       name: isEn() ? (exDef.nameEn || common?.name || exDef.name) : (exDef.name || common?.name),
       muscleGroup: exDef.muscleGroup || common?.muscleGroup || "Другое",
-      unit: "kg",
+      unit: userUnit(),
       defaultSets: exDef.sets || 3,
       defaultRestSec: exDef.restSec || 180,
       isBodyweight: !!(exDef.isBodyweight || common?.isBodyweight),
@@ -256,16 +257,10 @@ function getProgramAnalysis(items) {
     const ex = getExercise(it.exerciseId);
     const sets = Number(it.sets) || 3;
     totalSets += sets;
-    const mg = (ex?.muscleGroup || it.muscleGroup || "").toLowerCase();
-    if (mg.includes("грудь") || mg.includes("chest") || mg.includes("трицепс") || mg.includes("triceps") || (mg.includes("плеч") && !mg.includes("задн")) || mg.includes("shoulder") || mg.includes("press")) {
-      pushSets += sets;
-    }
-    if (mg.includes("спин") || mg.includes("back") || mg.includes("бицепс") || mg.includes("biceps") || mg.includes("задн") || mg.includes("тяг") || mg.includes("pull") || mg.includes("row")) {
-      pullSets += sets;
-    }
-    if (mg.includes("ног") || mg.includes("leg") || mg.includes("квадр") || mg.includes("ягодиц") || mg.includes("икр") || mg.includes("бедр") || mg.includes("squat")) {
-      legSets += sets;
-    }
+    const kind = movement(ex?.muscleGroup || it.muscleGroup);
+    if (kind === "push") pushSets += sets;
+    else if (kind === "pull") pullSets += sets;
+    else if (kind === "legs") legSets += sets;
   }
 
   // 1. Antagonist push vs pull
@@ -485,8 +480,8 @@ export function openProgramEditor(program) {
       // Accordion Header
       const dragHandle = h("div", {
         class: "builder-drag-handle drag-handle",
-        "aria-label": "Drag",
-        title: "Drag to reorder"
+        "aria-label": t("entry.dragExAria"),
+        title: t("entry.dragExTitle")
       }, icon("drag", 16));
 
       const idxEl = h("span", { class: "builder-ex-idx" }, String(idx + 1));
@@ -824,7 +819,7 @@ export function openProgramEditor(program) {
 
       const previewItems = tpl.items.map((it, i) => {
         const name = isEn() ? it.nameEn || it.name : it.name;
-        return h("div", {}, `${i + 1}. ${name} — ${it.sets} ${isEn() ? (it.sets === 1 ? 'set' : 'sets') : (it.sets >= 2 && it.sets <= 4 ? 'сета' : 'сетов')}`);
+        return h("div", {}, `${i + 1}. ${name} — ${it.sets} ${isEn() ? (it.sets === 1 ? "set" : "sets") : plural(it.sets, "сет", "сета", "сетов")}`);
       });
       const previewList = h("div", { class: "builder-tpl-preview" }, ...previewItems);
 
@@ -1075,6 +1070,7 @@ export function openProgramEditor(program) {
   const sh = sheet(studioContainer, {
     title: "",
     full: true, bodyClass: "no-pad builder-sheet-body",
+    onClose: dismissUndo, // «Отменить» относится к закрытому редактору и уже ничего бы не вернуло
     beforeClose: async () => {
       if (!dirty) return true;
       return new Promise((resolve) => {

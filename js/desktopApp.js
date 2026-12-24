@@ -7,7 +7,7 @@ import {
 import { waitForInitialAuth, onAuthChange } from "./auth.js";
 import { isFirebaseConfigured } from "../firebase-config.js";
 import { t, getLang, isEn } from "./i18n.js";
-import { h, clear, toast, sheet } from "./ui.js";
+import { h, clear, toast, sheet, fmtRest } from "./ui.js";
 import { sharedState } from "./shell.js";
 import { openPalette, initHotkeys } from "./palette.js";
 import { applyTheme } from "./views/settings.js";
@@ -25,6 +25,18 @@ const viewContainer = document.getElementById("desktop-view-container");
 const liveStripEl = document.getElementById("live-strip");
 const syncPillEl = document.getElementById("rail-sync");
 const userChipEl = document.getElementById("rail-user");
+
+let railLang = null;
+/** Боковая панель записана в HTML по-русски: переводим её при запуске и при смене языка. */
+function translateRail() {
+  if (railLang === getLang()) return;
+  railLang = getLang();
+  document.querySelector(".wordmark").textContent = t("app.splashTitle");
+  document.querySelector(".railNav").setAttribute("aria-label", t("app.navAria"));
+  document.querySelectorAll(".railNav .navBtn").forEach(btn => {
+    btn.querySelector(".nav-label").textContent = t("nav." + btn.dataset.v);
+  });
+}
 
 let currentRoute = null;
 let liveStripTimer = null;
@@ -80,7 +92,7 @@ function renderRoute(routeId, force = false) {
 function updateUserInfo() {
   if (!userChipEl) return;
   const u = state.user;
-  const name = u ? (u.displayName || u.email || "User") : "Гость";
+  const name = u ? (u.displayName || u.email || "User") : (isEn() ? "Guest" : "Гость");
   const firstLetter = (name[0] || "U").toUpperCase();
   const ava = userChipEl.querySelector(".ava");
   const b = userChipEl.querySelector("#rail-user-name");
@@ -122,10 +134,7 @@ function updateLiveStrip() {
 
   const p = getProgram(session.programId);
   const progName = p?.name || session.programName || (isEn() ? "Workout" : "Тренировка");
-  const elapsedSec = Math.floor(sessionSeconds(session));
-  const mm = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
-  const ss = String(elapsedSec % 60).padStart(2, "0");
-  const timeStr = `${mm}:${ss}`;
+  const timeStr = fmtRest(Math.floor(sessionSeconds(session)));
 
   let doneSets = 0;
   let totalSets = 0;
@@ -136,7 +145,7 @@ function updateLiveStrip() {
     });
   });
 
-  const setsText = isEn() ? `${doneSets}/${totalSets} sets` : `${doneSets}/${totalSets} сетов`;
+  const setsText = isEn() ? `sets: ${doneSets}/${totalSets}` : `сеты: ${doneSets}/${totalSets}`;
   const infoText = isEn()
     ? `Session active on mobile: ${progName} · ${timeStr} · ${setsText} — workout log is only available on mobile`
     : `Сессия идёт на телефоне: ${progName} · ${timeStr} · ${setsText} — журнал тренировки доступен только на мобильном`;
@@ -202,6 +211,9 @@ function openSyncDetailsModal() {
 
 async function bootDesktop() {
   applyTheme();
+  translateRail();
+  updateUserInfo();
+  updateSyncStatus();
 
   // Навигация кликами по кнопкам рельсы
   document.querySelectorAll(".railNav .navBtn").forEach(btn => {
@@ -248,6 +260,7 @@ async function bootDesktop() {
   // Слушатель состояния хранилища
   subscribe(() => {
     applyTheme();
+    translateRail();
     updateUserInfo();
     updateSyncStatus();
     updateLiveStrip();
@@ -287,4 +300,8 @@ async function bootDesktop() {
   });
 }
 
-bootDesktop().catch(console.error);
+window.fitnessStarted = true;
+bootDesktop().catch(err => {
+  console.error(err);
+  window.fitnessBootFailed?.(t("app.bootError", { msg: err.message }));
+});

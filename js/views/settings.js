@@ -1,6 +1,7 @@
-import { recoveryButton } from "./recovery.js";
-﻿import { h, clear, sheet, toast, confirmDialog, parseNum, fmtNum, fmtRest, icon, haptic } from "../ui.js";
-import { state, updateSettings, exportData, downloadCsv, unitLabel, logoutProfile, doneSessions, pendingCount, waitForSync, flushOfflineQueue, logBodyweight, deleteAccount, updateDisplayName, APP_VERSION } from "../store.js";
+import { openRecovery, recoveryTitle, recoverySub } from "./recovery.js";
+﻿import { h, clear, sheet, toast, confirmDialog, parseNum, fmtNum, fmtDate, fmtRest, icon, haptic } from "../ui.js";
+import { state, updateSettings, exportData, downloadCsv, unitLabel, logoutProfile, doneSessions, pendingCount, waitForSync, flushOfflineQueue, logBodyweight, deleteAccount, updateDisplayName, userUnit, fmtWeight, APP_VERSION } from "../store.js";
+import { fromKg, formatNum, bodyweightToKg, bodyweightLimits } from "../metrics.js";
 import { authErrorMessage, sendReset } from "../auth.js";
 import { t, getLang } from "../i18n.js";
 import { isStandalone, promptPwaInstall } from "../pwa.js";
@@ -147,17 +148,15 @@ function openProfileSheet(onUpdate) {
 /** Модальное окно логирования веса тела */
 function openBodyweightSheet(onSave) {
   const currentKg = state.settings.bodyweightKg ?? (state.bodyweightLog[state.bodyweightLog.length - 1]?.weight ?? null);
-  const u = state.settings.defaultUnit || "kg";
-  const displayVal = currentKg ? (u === "lb" ? Math.round(currentKg * 2.20462 * 10) / 10 : currentKg) : "";
+  const unit = userUnit(), u = unitLabel(unit);
 
   const inp = h("input", {
-    type: "number",
-    step: "0.1",
-    min: "20",
-    max: "500",
+    type: "text",
+    inputmode: "decimal",
+    autocomplete: "off",
     class: "auth-input",
-    value: displayVal ? String(displayVal) : "",
-    placeholder: u === "lb" ? "160" : "75.0"
+    value: currentKg ? formatNum(fromKg(currentKg, unit), 1) : "",
+    placeholder: unit === "lb" ? "160" : "75"
   });
 
   let bwSheet = null;
@@ -165,27 +164,28 @@ function openBodyweightSheet(onSave) {
     class: "btn primary",
     type: "button",
     onclick: () => {
-      const v = parseFloat(inp.value.replace(",", "."));
-      if (v > 0) {
-        const kg = u === "lb" ? Math.round(v / 2.20462 * 10) / 10 : v;
-        logBodyweight(kg);
-        haptic("success");
-        toast(t("settings.bodyweightSaved", { w: fmtNum(v), u }));
-        if (onSave) onSave();
-        if (bwSheet) bwSheet.close();
+      const kg = bodyweightToKg(parseNum(inp.value), unit);
+      if (kg === null) {
+        const [min, max] = bodyweightLimits(unit);
+        haptic("error");
+        toast(t("progress.bwInvalidToast", { min, max, u }));
+        inp.focus();
+        return;
       }
+      logBodyweight(kg);
+      haptic("success");
+      toast(t("progress.bwSavedToast", { w: fmtWeight(kg) }));
+      if (onSave) onSave();
+      if (bwSheet) bwSheet.close();
     }
   }, t("settings.bodyweightSave"));
 
   const log = (state.bodyweightLog || []).slice(-8).reverse();
   const historyList = h("div", { class: "bw-history-list" },
     ...log.map(item => {
-      const dt = new Date(item.t);
-      const dateStr = dt.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-      const valStr = u === "lb" ? `${fmtNum(Math.round(item.weight * 2.20462 * 10) / 10)} lb` : `${fmtNum(item.weight)} кг`;
       return h("div", { class: "bw-history-row" },
-        h("span", { class: "bw-history-date" }, dateStr),
-        h("strong", { class: "bw-history-val" }, valStr)
+        h("span", { class: "bw-history-date" }, fmtDate(item.t)),
+        h("strong", { class: "bw-history-val" }, fmtWeight(item.weight))
       );
     })
   );
@@ -229,7 +229,7 @@ export function openSettings() {
     /* 1. Profile Card */
     const curUsername = state.user?.displayName || state.user?.email || "—";
     const initials = curUsername.replace(/[^a-zA-Zа-яА-Я0-9]/g, "").slice(0, 2).toUpperCase() || "U";
-    const userEmail = state.user?.email || "test@mail.com";
+    const userEmail = state.user?.email || "";
 
     const profileCard = h("div", {
       class: "stg-profile-card",
@@ -376,8 +376,8 @@ export function openSettings() {
     /* Category 2: ТРЕНИРОВКА */
     const isKg = (st.defaultUnit || "kg") === "kg";
     const progressionSteps = isKg
-      ? [[1.25, "1,25"], [2.5, "2,5"], [5, "5"]]
-      : [[2.5, "2,5"], [5, "5"], [10, "10"]];
+      ? [[1.25, fmtNum(1.25)], [2.5, fmtNum(2.5)], [5, "5"]]
+      : [[2.5, fmtNum(2.5)], [5, "5"], [10, "10"]];
     const curStep = isKg ? Number(st.stepKg || 2.5) : Number(st.stepLb || 5);
 
     const workoutCard = h("div", { class: "stg-card" },
@@ -385,7 +385,7 @@ export function openSettings() {
         t("settings.defaultUnits"),
         t("settings.defaultUnitsSub"),
         segControl([
-          ["kg", "кг"],
+          ["kg", unitLabel("kg")],
           ["lb", "lb"]
         ], st.defaultUnit || "kg", v => {
           updateSettings({ defaultUnit: v });
@@ -430,15 +430,19 @@ export function openSettings() {
         iosSwitch(st.sound !== false, checked => {
           updateSettings({ sound: checked });
         })
+      ),
+      row(
+        t("settings.notifications"),
+        t("settings.notificationsSub"),
+        iosSwitch(st.notifications !== false, checked => {
+          updateSettings({ notifications: checked });
+        })
       )
     );
 
     /* Category 3: ПОКАЗАТЕЛИ ТЕЛА */
     const currentKg = state.settings.bodyweightKg ?? (state.bodyweightLog[state.bodyweightLog.length - 1]?.weight ?? null);
-    const u = state.settings.defaultUnit || "kg";
-    const displayWeight = currentKg
-      ? (u === "lb" ? `${fmtNum(Math.round(currentKg * 2.20462 * 10) / 10)} lb` : `${fmtNum(currentKg)} кг`)
-      : "—";
+    const displayWeight = currentKg ? fmtWeight(currentKg) : "—";
 
     const bodyCard = h("div", { class: "stg-card" },
       row(
@@ -518,7 +522,7 @@ export function openSettings() {
           setTimeout(() => URL.revokeObjectURL(a.href), 1000);
         }
       ),
-      recoveryButton("btn block")
+      row(recoveryTitle(), recoverySub(), h("span", { class: "stg-chevron" }, icon("chevronRight", 18)), openRecovery)
     );
 
     /* Category 5: ПРИЛОЖЕНИЕ */

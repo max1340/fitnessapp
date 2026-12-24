@@ -15,15 +15,7 @@ import * as programs from "./views/programs.js";
 import * as exercises from "./views/exercises.js";
 import * as progress from "./views/progress.js";
 import * as history from "./views/history.js";
-import { initShell, isDesktop, getDesktopViewContainer, updateRailActiveRoute, updateLiveStrip, updateRailUserInfo, updateRailSyncStatus, checkShellSwitch, getInterfaceMode } from "./shell.js";
 import { openPalette, initHotkeys } from "./palette.js";
-import {
-  renderDesktopPrograms,
-  renderDesktopExercises,
-  renderDesktopProgress,
-  renderDesktopHistory,
-  renderDesktopSettings
-} from "./views/desktopViews.js";
 
 initPwa();
 
@@ -40,6 +32,12 @@ const titleEl = document.getElementById("title");
 const syncEl = document.getElementById("sync");
 let current = null, currentId = null, enterTimer, lastLang = getLang();
 let authOpen = false;
+/** Десктоп-страница отправила сюда только войти — после входа возвращаемся на неё. */
+const backToDesktop = () => {
+  if (location.search !== "?login=1" || !window.fitnessDesktop) return false;
+  location.replace("desktop.html" + location.hash);
+  return true;
+};
 // Запрет любого масштабирования приложения (iOS Safari pinch, multi-touch, dblclick, wheel zoom, hotkeys)
 ["gesturestart", "gesturechange", "gestureend"].forEach(ev => {
   document.addEventListener(ev, e => e.preventDefault(), { passive: false });
@@ -63,49 +61,6 @@ window.addEventListener("keydown", e => {
 function route({ force = false } = {}) {
   if (!state.user) return;
   const rawId = (location.hash.replace(/^#\/?/, "") || "workout");
-
-  if (isDesktop()) {
-    if (rawId === "workout" || !rawId) {
-      window.history.replaceState(null, "", "#/programs");
-    }
-    const deskId = (rawId === "workout" || !rawId) ? "programs" : rawId;
-    const validIds = ["programs", "exercises", "progress", "history", "settings"];
-    const targetId = validIds.includes(deskId) ? deskId : "programs";
-
-    if (current && current.destroy) {
-      current.destroy({ preserveMode: true });
-      current = null;
-    }
-    currentId = targetId;
-
-    const titleMap = {
-      programs: "nav.programs",
-      exercises: "nav.exercises",
-      progress: "nav.progress",
-      history: "nav.history",
-      settings: "settings.title"
-    };
-    const rTitle = t(titleMap[targetId] || "nav.programs");
-    document.title = rTitle + " · " + t("app.name");
-
-    updateRailActiveRoute(targetId);
-    updateLiveStrip();
-    updateRailUserInfo();
-    updateRailSyncStatus();
-
-    const deskContainer = getDesktopViewContainer();
-    if (deskContainer) {
-      clear(deskContainer);
-      let node = null;
-      if (targetId === "programs") node = renderDesktopPrograms();
-      else if (targetId === "exercises") node = renderDesktopExercises();
-      else if (targetId === "progress") node = renderDesktopProgress();
-      else if (targetId === "history") node = renderDesktopHistory();
-      else if (targetId === "settings") node = renderDesktopSettings();
-      if (node) deskContainer.append(node);
-    }
-    return;
-  }
 
   if (rawId === "settings") {
     window.history.replaceState(null, "", "#/workout");
@@ -360,7 +315,7 @@ function showAuthFlow() {
   currentId = null;
   clear(main);
   openAuthScreen(async () => {
-    if (location.search === "?login=1" && isDesktop()) { location.replace("desktop.html" + location.hash); return; }
+    if (backToDesktop()) return;
     authOpen = false;
     lastLang = getLang();
     buildNav();
@@ -386,9 +341,6 @@ async function boot() {
   applyTheme();
   buildNav();
   initTimerBar(document.getElementById("timer-bar"));
-  initShell(() => {
-    route({ force: true });
-  });
   initHotkeys();
   document.getElementById("settings-btn").addEventListener("click", openSettings);
   document.addEventListener("keydown", e => {
@@ -441,22 +393,11 @@ async function boot() {
   });
   window.addEventListener("hashchange", () => route());
   window.addEventListener("online", paintSync); window.addEventListener("offline", paintSync);
-  if (typeof onQueueChange === "function") onQueueChange(() => { paintSync(); if (isDesktop()) updateRailSyncStatus(); });
+  if (typeof onQueueChange === "function") onQueueChange(paintSync);
 
   let first = true;
-  let prevIface = getInterfaceMode();
   subscribe(() => {
     applyTheme(); paintSync();
-    const curIface = getInterfaceMode();
-    if (curIface !== prevIface) {
-      prevIface = curIface;
-      checkShellSwitch(); // перестраиваем экран, только если оболочка действительно сменилась
-    }
-    if (isDesktop()) {
-      updateLiveStrip();
-      updateRailUserInfo();
-      updateRailSyncStatus();
-    }
     if (!first && !state.user && !authOpen) {
       showAuthFlow();
       return;
@@ -469,7 +410,7 @@ async function boot() {
       if (!first && state.user) route({ force: true });
       return;
     }
-    if (!first && state.user && !isDesktop() && current && current.update) {
+    if (!first && state.user && current && current.update) {
       const data = dataSignature();
       if (data === shownData) return;
       // экран может пропустить обновление, пока в нём фокус, — тогда не считаем данные показанными
@@ -486,7 +427,7 @@ async function boot() {
   // Состояние входа берётся из IndexedDB без сети; без сессии (или по таймауту) показываем экран входа.
   const user = await waitForInitialAuth();
   if (user) {
-    if (location.search === "?login=1" && isDesktop()) { location.replace("desktop.html" + location.hash); return; }
+    if (backToDesktop()) return;
     activateUserSession(user);
     await init((ratio, text) => setSplash(20 + ratio * 75, text));
     if (getLang() !== lastLang) {
@@ -534,10 +475,10 @@ async function boot() {
   }, 4500);
 }
 
+window.fitnessStarted = true;
 boot().catch(e => {
   console.error(e);
-  const s = document.getElementById("splash-text") || document.getElementById("splash");
-  if (s) s.textContent = t("app.bootError", { msg: e.message });
+  window.fitnessBootFailed?.(t("app.bootError", { msg: e.message }));
 });
 
 if ("serviceWorker" in navigator) {
