@@ -133,9 +133,12 @@ export function loadIndex(session, baseline, weights = LI_WEIGHTS) {
 /** Сортировка тренировок по дате начала. */
 export const byStart = (a, b) => a.startedAt - b.startedAt;
 
-/** Выбор baseline: явно заданный (если есть и завершён) или первая завершённая. */
+/** С тренировкой без объёма (например, без выполненных подходов) сравнивать не с чем. */
+export const canBeBaseline = session => sessionStats(session).volume > 0;
+
+/** Выбор baseline: явно заданный или первая завершённая, только из тренировок с объёмом. */
 export function pickBaseline(doneSessions, baselineSessionId) {
-  const sorted = [...doneSessions].sort(byStart);
+  const sorted = doneSessions.filter(canBeBaseline).sort(byStart);
   return sorted.find(s => s.id === baselineSessionId) || sorted[0] || null;
 }
 

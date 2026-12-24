@@ -169,6 +169,14 @@ export const iconBtn = (name, label, onclick, cls = "") =>
 
 /* ---------- Тост и Снекбар ---------- */
 let toastTimer;
+let pinned = null; // снекбар без таймера: возвращается после других сообщений, пока его не нажмут
+
+function hideToast(el) {
+  clearTimeout(toastTimer);
+  el.hidden = true;
+  if (pinned) pinned();
+}
+
 export function toast(msg) {
   const el = document.getElementById("toast");
   if (!el) return;
@@ -176,31 +184,100 @@ export function toast(msg) {
   el.textContent = msg;
   el.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), 2600);
+  toastTimer = setTimeout(() => hideToast(el), 2600);
 }
 
+/** timeoutMs = 0 — не скрывать, пока пользователь не нажмёт кнопку. */
 export function showUndoSnackbar(msg, actionLabel, onAction, timeoutMs = 8000) {
   const el = document.getElementById("toast");
   if (!el) return;
-  clearTimeout(toastTimer);
-  el.className = "toast undo-toast";
-  clear(el);
-  const textEl = h("span", { class: "toast-text" }, msg);
-  const actionBtn = h("button", {
-    type: "button",
-    class: "toast-btn",
-    onclick: () => {
-      clearTimeout(toastTimer);
-      el.hidden = true;
-      if (typeof onAction === "function") onAction();
-    }
-  }, actionLabel);
-  el.append(textEl, actionBtn);
-  el.hidden = false;
-  toastTimer = setTimeout(() => {
-    el.hidden = true;
-  }, timeoutMs);
+  const show = () => {
+    clearTimeout(toastTimer);
+    el.className = "toast undo-toast";
+    clear(el);
+    const textEl = h("span", { class: "toast-text" }, msg);
+    const actionBtn = h("button", {
+      type: "button",
+      class: "toast-btn",
+      onclick: () => {
+        if (pinned === show) pinned = null;
+        hideToast(el);
+        if (typeof onAction === "function") onAction();
+      }
+    }, actionLabel);
+    el.append(textEl, actionBtn);
+    el.hidden = false;
+    if (timeoutMs > 0) toastTimer = setTimeout(() => hideToast(el), timeoutMs);
+  };
+  if (!(timeoutMs > 0)) pinned = show;
+  show();
 }
+
+/* ---------- Оверлеи и кнопка «Назад» ---------- */
+// Пока открыт лист или полноэкранный оверлей, поверх текущей записи истории лежит по «сторожевой»
+// записи на каждый из них (тот же URL, поэтому hashchange не срабатывает). «Назад» снимает верхнюю
+// запись и закрывает верхний оверлей; закрытие другим способом убирает лишнюю запись само.
+const overlays = []; // снизу вверх: { close, sheet? }
+let guardDepth = 0, guardUrl = "", traversing = false, syncTimer = null;
+
+const historyDepth = () => window.history.state?.overlayDepth || 0;
+
+function syncHistory() {
+  syncTimer = null;
+  if (traversing) return; // продолжим в popstate
+  const depth = historyDepth();
+  for (let i = depth + 1; i <= overlays.length; i++) window.history.pushState({ overlayDepth: i }, "");
+  guardDepth = overlays.length;
+  guardUrl = window.location.href;
+  if (depth > overlays.length) {
+    traversing = true;
+    window.history.go(overlays.length - depth);
+  }
+}
+// Отложенно: лист, который закрываясь открывает следующий, не должен гонять историю туда-сюда.
+function scheduleSync() {
+  if (syncTimer === null) syncTimer = setTimeout(syncHistory, 0);
+}
+
+function addOverlay(entry) {
+  overlays.push(entry);
+  scheduleSync();
+  return entry;
+}
+function removeOverlay(entry) {
+  const i = overlays.indexOf(entry);
+  if (i < 0) return;
+  overlays.splice(i, 1);
+  scheduleSync();
+}
+
+/**
+ * Регистрирует полноэкранный оверлей: «Назад» вызовет close.
+ * Возвращает release() — вызвать, когда оверлей закрыли другим способом.
+ */
+export function pushOverlay(close) {
+  const entry = addOverlay({ close });
+  return () => removeOverlay(entry);
+}
+export const hasOverlay = () => overlays.length > 0;
+
+window.addEventListener("popstate", () => {
+  const depth = historyDepth();
+  // переход по #-ссылке тоже даёт popstate, но меняет URL — это не «Назад»
+  const isBack = !traversing && depth < guardDepth && window.location.href === guardUrl;
+  traversing = false;
+  guardDepth = depth;
+  if (isBack) {
+    const top = overlays[overlays.length - 1];
+    if (top) {
+      if (!top.sheet) overlays.pop(); // лист уходит из стека сам, когда действительно закрылся
+      top.close();
+    }
+  }
+  scheduleSync();
+});
+// После перезагрузки метка в текущей записи ни к чему не относится.
+if (window.history.state?.overlayDepth) window.history.replaceState(null, "");
 
 /* ---------- Модальные листы ---------- */
 const openSheets = [];
@@ -269,8 +346,8 @@ export function sheet(content, { title = "", full = false, onClose, beforeClose,
       if (api.closed || api.checking) return false;
       if (beforeClose) {
         api.checking = true;
-        const allow = await beforeClose();
-        api.checking = false;
+        let allow = false;
+        try { allow = await beforeClose(); } finally { api.checking = false; }
         if (!allow) return false;
       }
       api.close(result);
@@ -282,21 +359,24 @@ export function sheet(content, { title = "", full = false, onClose, beforeClose,
       const idx = openSheets.indexOf(api);
       if (idx >= 0) openSheets.splice(idx, 1);
       document.body.classList.toggle("sheet-open", openSheets.length > 0);
+      removeOverlay(entry);
       onClose && onClose(result);
     }
   });
+  const entry = addOverlay({ sheet: api, close: () => api.requestClose() });
   root.append(el); openSheets.push(api);
   document.body.classList.add("sheet-open");
   return api;
 }
 export const closeTopSheet = () => { const s = openSheets[openSheets.length - 1]; if (s) { s.requestClose(); return true; } return false; };
 
+// Единственный обработчик Escape для листов: одно нажатие — один лист. Фаза capture, чтобы
+// решить, что сверху, раньше, чем это изменят обработчики палитры и оверлеев.
 window.addEventListener("keydown", e => {
-  if (e.key === "Escape" && openSheets.length > 0) {
-    const top = openSheets[openSheets.length - 1];
-    if (top) top.requestClose();
-  }
-});
+  if (e.key !== "Escape" || e.repeat) return;
+  if (document.querySelector(".cmd-palette-backdrop, .hotkeys-modal-backdrop")) return;
+  overlays[overlays.length - 1]?.sheet?.requestClose();
+}, true);
 
 export function confirmDialog(message, { ok = t("common.yes"), cancel = t("common.cancel"), danger = false } = {}) {
   return new Promise(resolve => {

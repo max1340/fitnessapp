@@ -1,10 +1,12 @@
 import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtShortDate, toLocalInput, fromLocalInput, parseNum, icon, iconBtn, haptic } from "../ui.js";
-import { state, downloadCsv, unitLabel } from "../store.js";
+import { state, downloadCsv, unitLabel, getExercise } from "../store.js";
 import { editHistory } from "./recovery.js";
 import { sessionStats, formatNum } from "../metrics.js";
 import { entryCard } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
 import { buildEntry, showSummary, openSessionShare } from "./workout.js";
+import { availableRecapYears, recapCard } from "./recap.js";
+import { recapSeason } from "../recap.js";
 import { t, isEn } from "../i18n.js";
 
 function dayKey(ts) {
@@ -12,8 +14,34 @@ function dayKey(ts) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
-/** 12-недельная календарная сетка активности (Пн–Вс × 12 недель). */
-function buildHeatmap(doneItems, onOpenSession) {
+const PAGE = 30;
+// Состояние экрана живёт вне mount: переживает синхронизацию и переход на другую вкладку.
+const view = { uid: null, query: "", program: "", period: "", shown: PAGE, day: null };
+
+const norm = text => String(text || "").normalize("NFC").toLowerCase().replace(/ё/g, "е");
+const monthKey = ts => dayKey(ts).slice(0, 7);
+function monthTitle(ts) {
+  const d = new Date(ts);
+  const name = new Intl.DateTimeFormat(isEn() ? "en-US" : "ru-RU", { month: "long" }).format(d);
+  return `${name[0].toUpperCase()}${name.slice(1)} ${d.getFullYear()}`;
+}
+
+/** Что ищем и по чему фильтруем у одной тренировки. */
+function indexSession(s) {
+  const program = state.programs.find(p => p.id === s.programId)?.name || s.programName || "";
+  const names = [program, s.programName];
+  for (const e of s.entries || []) {
+    if (e.skipped && !(e.sets || []).some(x => x.done)) continue;
+    names.push(e.exerciseName, getExercise(e.exerciseId)?.name);
+  }
+  return { s, program, month: monthKey(s.startedAt), text: norm(names.filter(Boolean).join("\n")) };
+}
+
+/**
+ * 12-недельная календарная сетка активности (Пн–Вс × 12 недель).
+ * matchIds — тренировки, прошедшие фильтры (null, если фильтров нет): дни без них приглушаются.
+ */
+function buildHeatmap(doneItems, onOpenSession, matchIds) {
   const WEEKS = 12;
   const byDay = new Map();
   for (const s of doneItems) {
@@ -45,6 +73,7 @@ function buildHeatmap(doneItems, onOpenSession) {
   const monthNames = isEn() ? monthNamesEn : monthNamesRu;
 
   let count12w = 0;
+  let match12w = 0;
   let selectedCell = null;
   const kg = unitLabel("kg");
 
@@ -65,6 +94,8 @@ function buildHeatmap(doneItems, onOpenSession) {
       const isFuture = ts > now.getTime();
       const sessions = byDay.get(k) || [];
       if (!isFuture && sessions.length) count12w += sessions.length;
+      const matched = matchIds ? sessions.filter(s => matchIds.has(s.id)).length : sessions.length;
+      if (!isFuture) match12w += matched;
 
       let cellVol = 0;
       for (const s of sessions) cellVol += (sessionStats(s).volume || 0);
@@ -75,13 +106,8 @@ function buildHeatmap(doneItems, onOpenSession) {
         else lvlCls = " lvl-1";
       }
 
-      const cell = h("button", {
-        type: "button",
-        class: "heat-cell" + (sessions.length ? ` active${lvlCls}` : "") + (k === todayKey ? " today" : "") + (isFuture ? " future" : ""),
-        disabled: isFuture,
-        title: `${fmtDate(ts)}: ${sessions.length} ${isEn() ? (sessions.length === 1 ? "workout" : "workouts") : "трен."}`,
-        "aria-label": t("history.cellAria", { date: fmtDate(ts), count: sessions.length }),
-        onclick: () => {
+      const select = () => {
+          view.day = k;
           if (selectedCell) selectedCell.classList.remove("sel");
           selectedCell = cell;
           cell.classList.add("sel");
@@ -109,8 +135,17 @@ function buildHeatmap(doneItems, onOpenSession) {
               h("div", { class: "heat-sessions-list", style: "margin-top:6px" }, ...dayCards)
             ));
           }
-        }
+      };
+
+      const cell = h("button", {
+        type: "button",
+        class: "heat-cell" + (sessions.length ? ` active${lvlCls}` : "") + (sessions.length && !matched ? " off" : "") + (k === todayKey ? " today" : "") + (isFuture ? " future" : ""),
+        disabled: isFuture,
+        title: `${fmtDate(ts)}: ${sessions.length} ${isEn() ? (sessions.length === 1 ? "workout" : "workouts") : "трен."}`,
+        "aria-label": t("history.cellAria", { date: fmtDate(ts), count: sessions.length }),
+        onclick: select
       });
+      if (view.day === k && !isFuture) select();
       col.append(cell);
     }
     grid.append(col);
@@ -127,7 +162,9 @@ function buildHeatmap(doneItems, onOpenSession) {
   return h("section", { class: "panel heat-panel" },
     h("div", { class: "panel-head" },
       h("h2", { class: "section" }, t("history.activity12w")),
-      h("small", { class: "muted" }, t("history.count12w", { count: count12w }))),
+      h("small", { class: "muted" }, matchIds
+        ? t("history.count12wFiltered", { match: match12w, count: count12w })
+        : t("history.count12w", { count: count12w }))),
     h("div", { class: "heat-outer" },
       h("div", { class: "heat-wrap-top" }, h("div", { class: "heat-days-spacer" }), monthsRow),
       h("div", { class: "heat-wrap" }, daysLabels, grid)
@@ -201,38 +238,166 @@ function openEditor(original) {
     });
 }
 
+function sessionCard(s) {
+  const st = sessionStats(s);
+  const sets = (s.entries || []).reduce((n, e) => n + e.sets.filter(x => x.done && !x.isWarmup).length, 0);
+  return h("div", { class: "list-item" },
+    h("button", { class: "card-main grow", type: "button", onclick: () => openEditor(s) },
+      h("strong", {}, s.programName),
+      h("small", { class: "muted" }, `${fmtDate(s.startedAt, true)} · ${s.durationMin ?? "?"} ${t("workout.minUnit")}`),
+      h("small", { class: "muted" }, t("history.cardSetsVol", { sets, vol: formatNum(st.volume, 0) }))),
+    iconBtn("share", t("history.summaryBtnAria"), () => showSummary(s)),
+    iconBtn("trash", t("history.deleteBtn"), async () => {
+      if (await confirmDialog(t("history.deleteItemConfirm", { name: s.programName, date: fmtDate(s.startedAt) }), { ok: t("common.delete"), danger: true })) {
+        if (await editHistory(s)) toast(t("workout.deletedToast"));
+      }
+    }));
+}
+
 export function mount(root) {
-  const wrap = h("div", { class: "stack" });
-  root.append(wrap);
-  const paint = () => {
-    clear(wrap);
-    const items = state.sessions.filter(s => s.status === "done").sort((a, b) => b.startedAt - a.startedAt);
-    wrap.append(buildHeatmap(items, openEditor));
-    const list = h("div", { class: "list" });
+  const userId = state.user?.uid ?? null;
+  if (view.uid !== userId) Object.assign(view, { uid: userId, query: "", program: "", period: "", shown: PAGE, day: null });
+
+  let items = [];     // все завершённые, новые сверху
+  let index = [];
+  let matched = [];
+  let optionsKey = "";
+
+  const heat = h("div", {});
+  const input = h("input", {
+    type: "search", class: "hist-search", enterkeyhint: "search", autocomplete: "off",
+    placeholder: t("history.searchPlaceholder"), "aria-label": t("history.searchPlaceholder"), value: view.query
+  });
+  const programSel = h("select", { class: "hist-program", "aria-label": t("history.programFilterAria") });
+  const periodSel = h("select", { class: "hist-period", "aria-label": t("history.periodFilterAria") });
+  const filters = h("div", { class: "hist-filters" }, input, programSel, periodSel);
+  const summary = h("div", { class: "hist-summary" });
+  const recap = h("div", { class: "hist-recap" });
+  const list = h("div", { class: "list hist-list" });
+  const moreBtn = h("button", { class: "btn block hist-more", type: "button", onclick: () => showMore() }, t("history.showMore"));
+  const csvBtn = h("button", {
+    class: "btn secondary block csv-export-btn", type: "button",
+    onclick: () => { downloadCsv(); toast(t("history.csvDownloadedToast")); }
+  }, icon("download", 16), t("history.downloadCsvBtn"));
+  root.append(h("div", { class: "stack" }, heat, filters, recap, summary, list, moreBtn, csvBtn));
+
+  const isFiltered = () => !!(view.query.trim() || view.program || view.period);
+
+  function fillOptions() {
+    const programs = [...new Set(index.map(x => x.program))].sort((a, b) => a.localeCompare(b));
+    const months = [...new Set(index.map(x => x.month))]; // уже от новых к старым
+    if (index.length) {
+      if (view.program && !programs.includes(view.program)) view.program = "";
+      const [kind, value] = view.period.split(":");
+      if (value && !months.some(mo => kind === "y" ? mo.startsWith(value) : mo === value)) view.period = "";
+    }
+    const key = JSON.stringify([programs, months]);
+    if (key !== optionsKey) {
+      optionsKey = key;
+      clear(programSel).append(h("option", { value: "" }, t("history.allPrograms")),
+        ...programs.map(p => h("option", { value: p }, p)));
+      const years = [...new Set(months.map(mo => mo.slice(0, 4)))];
+      clear(periodSel).append(h("option", { value: "" }, t("history.allTime")),
+        ...years.map(year => h("optgroup", { label: year },
+          h("option", { value: "y:" + year }, t("history.yearOption", { year })),
+          months.filter(mo => mo.startsWith(year)).map(mo =>
+            h("option", { value: "m:" + mo }, monthTitle(new Date(+year, +mo.slice(5) - 1, 1).getTime()))))));
+    }
+    programSel.value = view.program;
+    periodSel.value = view.period;
+  }
+
+  function match() {
+    const words = norm(view.query).split(/\s+/).filter(Boolean);
+    const [kind, value] = view.period.split(":");
+    matched = index.filter(x =>
+      (!view.program || x.program === view.program) &&
+      (!value || (kind === "y" ? x.month.startsWith(value) : x.month === value)) &&
+      words.every(w => x.text.includes(w))
+    );
+  }
+
+  /** Дописывает карточки matched[from, to) с заголовками месяцев. */
+  function appendCards(from, to) {
+    const perMonth = new Map();
+    for (const x of matched) perMonth.set(x.month, (perMonth.get(x.month) || 0) + 1);
+    for (let i = from; i < Math.min(to, matched.length); i++) {
+      const { s, month } = matched[i];
+      if (month !== matched[i - 1]?.month) {
+        list.append(h("h3", { class: "hist-month" },
+          h("span", {}, monthTitle(s.startedAt)),
+          h("small", {}, t("history.workoutCount", { n: perMonth.get(month) }))));
+      }
+      list.append(sessionCard(s));
+    }
+    moreBtn.hidden = matched.length <= view.shown;
+  }
+
+  function showMore() {
+    if (view.shown >= matched.length) return;
+    const from = view.shown;
+    view.shown += PAGE;
+    appendCards(from, view.shown);
+  }
+
+  function resetFilters() {
+    Object.assign(view, { query: "", program: "", period: "" });
+    input.value = programSel.value = periodSel.value = "";
+    filtersChanged();
+  }
+
+  /** «Итоги» выбранного в фильтре года, иначе последнего; текущий год — только когда он заканчивается. */
+  function renderRecap() {
+    const current = new Date().getFullYear();
+    const picked = Number(view.period.slice(2, 6)) || null;
+    const year = availableRecapYears(state).find(y =>
+      (y < current || y === recapSeason()) && (!picked || y === picked));
+    const card = year && !view.query.trim() && !view.program ? recapCard(year) : null;
+    clear(recap);
+    if (card) recap.append(card);
+    recap.hidden = !card;
+  }
+
+  function render() {
+    match();
+    renderRecap();
+    const filtered = isFiltered();
+    clear(heat).append(buildHeatmap(items, openEditor, filtered ? new Set(matched.map(x => x.s.id)) : null));
+
+    const resetBtn = () => h("button", { class: "btn small", type: "button", onclick: resetFilters }, t("history.resetFilters"));
+    clear(summary);
+    summary.hidden = !filtered || !matched.length;
+    if (!summary.hidden) summary.append(h("small", { class: "muted" }, t("history.workoutCount", { n: matched.length })), resetBtn());
+
+    clear(list);
     if (!items.length) list.append(h("p", { class: "empty" }, t("history.empty")));
-    for (const s of items) {
-      const st = sessionStats(s);
-      const sets = (s.entries || []).reduce((n, e) => n + e.sets.filter(x => x.done && !x.isWarmup).length, 0);
-      list.append(h("div", { class: "list-item" },
-        h("button", { class: "card-main grow", type: "button", onclick: () => openEditor(s) },
-          h("strong", {}, s.programName),
-          h("small", { class: "muted" }, `${fmtDate(s.startedAt, true)} · ${s.durationMin ?? "?"} ${t("workout.minUnit")}`),
-          h("small", { class: "muted" }, t("history.cardSetsVol", { sets, vol: formatNum(st.volume, 0) }))),
-        iconBtn("share", t("history.summaryBtnAria"), () => showSummary(s)),
-        iconBtn("trash", t("history.deleteBtn"), async () => {
-          if (await confirmDialog(t("history.deleteItemConfirm", { name: s.programName, date: fmtDate(s.startedAt) }), { ok: t("common.delete"), danger: true })) {
-            if (await editHistory(s)) toast(t("workout.deletedToast"));
-          }
-        })));
-    }
-    wrap.append(list);
-    if (items.length) {
-      wrap.append(h("button", {
-        class: "btn secondary block csv-export-btn", type: "button",
-        onclick: () => { downloadCsv(); toast(t("history.csvDownloadedToast")); }
-      }, icon("download", 16), t("history.downloadCsvBtn")));
-    }
+    else if (!matched.length) list.append(h("div", { class: "empty hist-empty" }, h("p", {}, t("history.noMatches")), resetBtn()));
+    appendCards(0, view.shown);
+    filters.hidden = csvBtn.hidden = !items.length;
+  }
+
+  function filtersChanged() {
+    view.shown = PAGE;
+    render();
+  }
+
+  input.addEventListener("input", () => { view.query = input.value; filtersChanged(); });
+  input.addEventListener("keydown", e => { if (e.key === "Enter") input.blur(); });
+  programSel.addEventListener("change", () => { view.program = programSel.value; filtersChanged(); });
+  periodSel.addEventListener("change", () => { view.period = periodSel.value; filtersChanged(); });
+
+  // Следующая порция подгружается заранее, кнопка остаётся запасным путём.
+  const observer = typeof IntersectionObserver === "function"
+    ? new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting)) showMore(); }, { rootMargin: "600px" })
+    : null;
+
+  const paint = () => {
+    items = state.sessions.filter(s => s.status === "done").sort((a, b) => b.startedAt - a.startedAt);
+    index = items.map(indexSession);
+    fillOptions();
+    render();
   };
   paint();
-  return { update: paint };
+  observer?.observe(moreBtn);
+  return { update: paint, destroy: () => observer?.disconnect() };
 }

@@ -136,6 +136,83 @@ function getRepTip(val) {
   return t("builder.tipPump");
 }
 
+const REP_PRESETS = ["3-5", "6-8", "8-10", "10-12", "15-20"];
+const DEFAULT_REPS = "8-10"; // так же трактуется пустое значение во время тренировки
+
+/** Границы диапазона для двух полей; to пустое, если задано одно число. */
+function repBounds(value) {
+  const [from = "", to = ""] = String(value || "").match(/\d+/g) || [];
+  return [from, to];
+}
+
+/** Выбор целевых повторов: пресеты и свой диапазон. Значение меняется только действием пользователя. */
+function targetRepsField(it, onChange) {
+  const chips = REP_PRESETS.map(value => h("button", {
+    type: "button",
+    class: "builder-reps-chip",
+    onclick: () => {
+      set(value);
+      fillInputs();
+      haptic("light");
+    }
+  }, value));
+  const input = key => h("input", {
+    type: "text", inputmode: "numeric", pattern: "[0-9]*", maxlength: "3",
+    class: "builder-reps-input", "aria-label": t(key)
+  });
+  const from = input("builder.repsFrom");
+  const to = input("builder.repsTo");
+  const tip = h("span", { class: "builder-reps-tip" });
+
+  function paint() {
+    const current = it.targetReps || DEFAULT_REPS;
+    chips.forEach(chip => {
+      const on = chip.textContent === current;
+      chip.classList.toggle("active", on);
+      chip.setAttribute("aria-pressed", String(on));
+    });
+    tip.textContent = getRepTip(current);
+  }
+  function fillInputs() {
+    [from.value, to.value] = repBounds(it.targetReps);
+  }
+  function set(value) {
+    if (value === (it.targetReps || "")) return;
+    it.targetReps = value;
+    paint();
+    onChange();
+  }
+  const bounds = () => [from, to].map(el => el.value.replace(/\D/g, "").replace(/^0+/, ""));
+  for (const el of [from, to]) {
+    el.addEventListener("input", () => {
+      const [a, b] = bounds();
+      set(a && b && a !== b ? `${a}-${b}` : a || b);
+    });
+    el.addEventListener("change", () => {
+      const [a, b] = bounds();
+      if (a && b && Number(a) > Number(b)) {
+        from.value = b;
+        to.value = a;
+        set(`${b}-${a}`);
+      }
+    });
+  }
+  paint();
+  fillInputs();
+
+  return h("div", { class: "builder-reps" },
+    h("span", { class: "builder-field-label" }, t("builder.targetReps")),
+    h("div", { class: "builder-reps-presets" }, ...chips),
+    h("div", { class: "builder-reps-custom" },
+      h("span", {}, t("builder.repsCustom")),
+      from,
+      h("span", { "aria-hidden": "true" }, "–"),
+      to
+    ),
+    tip
+  );
+}
+
 function calcProgramStats(items) {
   let totalSets = 0;
   let totalRestSec = 0;
@@ -371,6 +448,7 @@ export function openProgramEditor(program) {
                   name: ex.name,
                   muscleGroup: ex.muscleGroup,
                   sets: ex.defaultSets || 3,
+                  targetReps: DEFAULT_REPS,
                   restSec: ex.defaultRestSec || 120,
                   note: ""
                 });
@@ -416,13 +494,8 @@ export function openProgramEditor(program) {
       const muscleEl = h("span", { class: "builder-ex-muscle" }, (ex ? ex.muscleGroup : it.muscleGroup || "").toUpperCase());
       const infoEl = h("div", { class: "builder-ex-info" }, nameEl, muscleEl);
 
-      function fmtSetsCount(n) {
-        if (isEn()) return `${n} ${n === 1 ? "set" : "sets"}`;
-        if (n % 10 === 1 && n % 100 !== 11) return `${n} сет`;
-        if (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) return `${n} сета`;
-        return `${n} сетов`;
-      }
-      const summaryEl = h("span", { class: "builder-ex-summary" }, fmtSetsCount(it.sets || 3));
+      const fmtSummary = () => `${it.sets || 3} × ${it.targetReps || DEFAULT_REPS}`;
+      const summaryEl = h("span", { class: "builder-ex-summary" }, fmtSummary());
       const chevronEl = h("span", { class: "builder-chevron" }, icon("down", 18));
 
       const headerRight = h("div", { class: "builder-ex-header-right" }, summaryEl, chevronEl);
@@ -457,7 +530,7 @@ export function openProgramEditor(program) {
         onclick: () => {
           it.sets = Math.max(1, (it.sets || 3) - 1);
           setsVal.textContent = String(it.sets);
-          summaryEl.textContent = fmtSetsCount(it.sets);
+          summaryEl.textContent = fmtSummary();
           setDirty(true);
           scheduleLiveMeta();
           haptic("light");
@@ -471,7 +544,7 @@ export function openProgramEditor(program) {
         onclick: () => {
           it.sets = Math.min(20, (it.sets || 3) + 1);
           setsVal.textContent = String(it.sets);
-          summaryEl.textContent = fmtSetsCount(it.sets);
+          summaryEl.textContent = fmtSummary();
           setDirty(true);
           scheduleLiveMeta();
           haptic("light");
@@ -557,6 +630,11 @@ export function openProgramEditor(program) {
 
       const restChipsRow = h("div", { class: "builder-rest-chips-wrap" }, ...presetButtons);
 
+      const repsField = targetRepsField(it, () => {
+        summaryEl.textContent = fmtSummary();
+        setDirty(true);
+      });
+
       // Note Input
       const noteInput = h("input", {
         type: "text",
@@ -576,7 +654,7 @@ export function openProgramEditor(program) {
         onclick: () => {
           const clone = JSON.parse(JSON.stringify(it));
           clone._key = uid();
-          p.items.splice(idx + 1, 0, clone);
+          p.items.splice(p.items.indexOf(it) + 1, 0, clone);
           expandedKeys.add(clone._key);
           setDirty(true);
           scheduleLiveMeta();
@@ -589,14 +667,15 @@ export function openProgramEditor(program) {
         type: "button",
         class: "builder-btn-quiet-danger",
         onclick: () => {
-          const removed = p.items.splice(idx, 1)[0];
+          const at = p.items.indexOf(it);
+          const removed = p.items.splice(at, 1)[0];
           expandedKeys.delete(it._key);
           setDirty(true);
           scheduleLiveMeta();
           renderItemsTab();
           haptic("light");
           showUndoSnackbar(t("builder.itemDeleted"), t("common.undo"), () => {
-            p.items.splice(idx, 0, removed);
+            p.items.splice(at, 0, removed);
             expandedKeys.add(removed._key);
             setDirty(true);
             scheduleLiveMeta();
@@ -611,6 +690,7 @@ export function openProgramEditor(program) {
         h("div", { class: "builder-ex-body" },
           compactGrid,
           restChipsRow,
+          repsField,
           noteInput,
           actionsRow
         )
@@ -951,7 +1031,7 @@ export function openProgramEditor(program) {
     const cleanItems = p.items.map(({ _key, ...rest }) => ({
       exerciseId: rest.exerciseId,
       sets: rest.sets || 3,
-      targetReps: rest.targetReps || "8-10",
+      targetReps: rest.targetReps ?? DEFAULT_REPS,
       restSec: rest.restSec ?? null,
       note: rest.note || ""
     }));

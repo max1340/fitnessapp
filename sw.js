@@ -1,14 +1,14 @@
 // Service worker: app shell (precache) + runtime-кэш модулей Firebase с CDN gstatic.
 // Увеличивайте CACHE_VERSION при каждом релизе, чтобы клиенты обновили оболочку.
-const CACHE_VERSION = "v76";
+const CACHE_VERSION = "v77";
 const SHELL_CACHE = "fitness-shell-" + CACHE_VERSION;
 const RUNTIME_CACHE = "fitness-runtime-" + CACHE_VERSION;
 
 const SHELL = [
-  "./", "index.html", "desktop.html", "styles.css", "desktop.css", "manifest.webmanifest", "firebase-config.js",
+  "./", "index.html", "desktop.html", "styles.css", "recap.css", "desktop.css", "manifest.webmanifest", "firebase-config.js",
   "js/theme-init.js", "js/splash-init.js", "js/app.js", "js/desktopApp.js", "js/shell.js", "js/palette.js", "js/i18n.js", "js/auth.js", "js/db.js", "js/store.js", "js/metrics.js", "js/chart.js", "js/bodyMap.js", "js/timer.js", "js/ui.js", "js/pwa.js",
   "js/views/auth.js", "js/views/workout.js", "js/views/programs.js", "js/views/exercises.js", "js/views/progress.js",
-  "js/backups.js", "js/views/recovery.js", "js/views/history.js", "js/views/settings.js", "js/views/entryCard.js", "js/views/desktopViews.js",
+  "js/recap.js", "js/recapStrings.js", "js/views/recap.js", "js/backups.js", "js/views/recovery.js", "js/views/history.js", "js/views/settings.js", "js/views/entryCard.js", "js/views/desktopViews.js",
   "icons/icon.svg", "icons/icon-maskable.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png", "icons/apple-touch-icon.png"
 ];
 // Основные модули Firebase кэшируем сразу (best effort), остальные чанки — при первом обращении.
@@ -24,9 +24,24 @@ self.addEventListener("install", event => {
     await shell.addAll(SHELL.map(u => new Request(u, { cache: "reload" })));
     const rt = await caches.open(RUNTIME_CACHE);
     await Promise.all(CDN.map(u => rt.add(u).catch(() => {})));
-    await self.skipWaiting();
+    await refreshOlderShells(shell);
+    // Без skipWaiting: новая версия ждёт кнопки «Обновить» или следующего холодного запуска.
   })());
 });
+
+// Пока этот воркер ждёт, активен прежний: он берёт файлы из сети, а без сети или на медленной — из
+// своего кэша. Кладём и туда файлы новой версии, чтобы старые и новые модули не смешивались.
+async function refreshOlderShells(shell) {
+  for (const name of await caches.keys()) {
+    if (!name.startsWith("fitness-shell-") || name === SHELL_CACHE) continue;
+    const old = await caches.open(name);
+    for (const request of await shell.keys()) {
+      const response = await shell.match(request);
+      await old.delete(request, { ignoreSearch: true });
+      await old.put(request, response);
+    }
+  }
+}
 
 self.addEventListener("activate", event => {
   event.waitUntil((async () => {
@@ -93,15 +108,20 @@ self.addEventListener("notificationclick", event => {
 });
 
 let restTimerTimeout = null;
+let finishRestWait = null; // незавершённый waitUntil не даёт новой версии воркера вступить в силу
+
+function cancelRestTimer() {
+  clearTimeout(restTimerTimeout);
+  restTimerTimeout = null;
+  finishRestWait?.();
+  finishRestWait = null;
+}
 
 self.addEventListener("message", event => {
   if (event.data && event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
   } else if (event.data && event.data.type === "SCHEDULE_REST_NOTIFICATION") {
-    if (restTimerTimeout) {
-      clearTimeout(restTimerTimeout);
-      restTimerTimeout = null;
-    }
+    cancelRestTimer();
     const { endAt, title, body, sound, vibration } = event.data;
     const delay = Math.max(0, (Number(endAt) || 0) - Date.now());
 
@@ -128,6 +148,7 @@ self.addEventListener("message", event => {
       triggerNotification();
     } else {
       const promise = new Promise(resolve => {
+        finishRestWait = resolve;
         restTimerTimeout = setTimeout(async () => {
           await triggerNotification();
           restTimerTimeout = null;
@@ -137,9 +158,6 @@ self.addEventListener("message", event => {
       if (event.waitUntil) event.waitUntil(promise);
     }
   } else if (event.data && event.data.type === "CANCEL_REST_NOTIFICATION") {
-    if (restTimerTimeout) {
-      clearTimeout(restTimerTimeout);
-      restTimerTimeout = null;
-    }
+    cancelRestTimer();
   }
 });

@@ -34,13 +34,65 @@ async function change(owner, operation) {
   });
 }
 
+/** Местные сутки пользователя. */
+const localDay = time => {
+  const d = new Date(time);
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, "0")).join("-");
+};
+
+const list = v => Object.values(v && typeof v === "object" ? v : {});
+
+function parseBackup(json) {
+  try {
+    const data = JSON.parse(json);
+    if (!data || !Array.isArray(data.sessions)) return null;
+    const sessions = new Map(data.sessions.map(s => [s.id, {
+      done: s.status === "done",
+      sets: list(s.entries).reduce((n, e) => n + list(e?.sets).filter(x => x?.done).length, 0)
+    }]));
+    return { sessions, sizes: ["exercises", "programs", "bodyweightLog"].map(k => list(data[k]).length) };
+  } catch { return null; }
+}
+
+/**
+ * Можно ли заменить копию дня новым состоянием. Пустое или заметно урезанное состояние
+ * (пропали тренировки, подходы или целые разделы) не должно вытеснять хорошую копию.
+ */
+function canReplace(oldJson, newJson) {
+  const next = parseBackup(newJson);
+  if (!next?.sessions.size) return false;
+  const prev = parseBackup(oldJson);
+  if (!prev) return true;
+  let done = 0, missing = 0, sets = 0, keptSets = 0;
+  for (const [id, old] of prev.sessions) {
+    if (!old.done) continue;
+    done++;
+    const now = next.sessions.get(id);
+    if (!now) { missing++; continue; }
+    sets += old.sets;
+    keptSets += Math.min(old.sets, now.sets);
+  }
+  // Удаление отдельной тренировки — обычное действие; потеря большей части — нет.
+  const allowed = done < 4 ? 0 : Math.max(1, Math.floor(done * 0.1));
+  return missing <= allowed && keptSets >= sets * 0.9 &&
+    prev.sizes.every((size, i) => next.sizes[i] >= size / 2);
+}
+
 export function keepCopy(owner, kind, json, time = Date.now()) {
-  const key = kind === "daily" ? "daily-" + Math.floor(time / DAY) : (crypto.randomUUID?.() ?? time + "-" + Math.random());
+  const daily = kind === "daily";
+  const key = daily ? "daily-" + localDay(time) : (crypto.randomUUID?.() ?? time + "-" + Math.random());
   return change(owner, (store, rows) => {
-    if (kind === "daily" && rows.some(r => r.key === key)) return;
+    // Старые записи имеют ключ по номеру суток UTC, поэтому ищем и по местной дате записи.
+    const same = daily && (rows.find(r => r.key === key) ||
+      rows.find(r => r.kind === "daily" && localDay(r.time) === localDay(time)));
+    if (same) {
+      if (time < same.time || !canReplace(same.json, json)) return;
+      store.put({ owner, key: same.key, kind, time, json });
+      return same.key;
+    }
     store.put({ owner, key, kind, time, json });
     if (kind !== "trash") {
-      for (const row of rows.filter(r => r.kind === kind).slice(kind === "daily" ? 6 : 2))
+      for (const row of rows.filter(r => r.kind === kind).slice(daily ? 6 : 2))
         store.delete([owner, row.key]);
     }
     return key;

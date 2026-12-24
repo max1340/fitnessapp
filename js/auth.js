@@ -72,6 +72,13 @@ export async function signUp(email, password, displayName) {
   return { uid: cred.user.uid, email: cred.user.email || "", displayName: name };
 }
 
+/** Смена имени в Firebase Auth; без сети отклоняется. */
+export async function updateUserName(name) {
+  const u = auth.currentUser;
+  if (!u) throw Object.assign(new Error("no-user"), { code: "auth/requires-recent-login" });
+  await updateProfile(u, { displayName: name });
+}
+
 export const sendReset = email => sendPasswordResetEmail(auth, String(email || "").trim());
 
 export const signOutUser = () => signOut(auth);
