@@ -251,6 +251,8 @@ async function bootDesktop() {
     updateUserInfo();
     updateSyncStatus();
     updateLiveStrip();
+    // Открытый раздел перерисовывает себя сам, только если изменились его данные
+    viewContainer.firstElementChild?.refresh?.();
   });
 
   if (!isFirebaseConfigured) {

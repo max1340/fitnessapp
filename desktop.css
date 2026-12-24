@@ -1136,3 +1136,10 @@ body .topbar input.searchIn { width: clamp(156px, 18vw, 260px); }
   .colsProg, .colsHist, .colsEx, .colsSet { grid-template-columns: minmax(0,1fr); }
   .anchorNav { position: static; flex-direction: row; flex-wrap: wrap; }
 }
+
+/* Данные изменились на другом устройстве, а редактор уже правили */
+.staleBar { display:flex; flex-wrap:wrap; align-items:center; gap:10px 14px; padding:12px 14px;
+  border:1px solid var(--warn); border-radius:14px; background:var(--tile); color:var(--ink); font-size:13.5px; line-height:1.45; }
+.staleBar > span { flex:1 1 220px; }
+.staleActs { display:flex; flex-wrap:wrap; gap:8px; }
+.editor > .staleBar { margin:14px 18px 0; }
