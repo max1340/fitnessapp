@@ -1,4 +1,4 @@
-﻿// Модуль локализации (RU / EN) без внешних зависимостей.
+// Модуль локализации (RU / EN) без внешних зависимостей.
 // Поддерживает интерфейс, стандартные мышечные группы и встроенный каталог упражнений/программ.
 
 const LS_SETTINGS = "fitness.settings.v1";
@@ -231,6 +231,28 @@ export const MONTHS = {
 
 const DICT = {
   ru: {
+    "common.undo": "Отменить",
+    "common.rename": "Переименовать",
+    "common.all": "Все",
+    "workout.sumSets": "Подходы",
+    "builder.sets": "Подходы",
+    "builder.targetReps": "Целевые повторы",
+    "builder.restBetweenSets": "Отдых между подходами",
+    "builder.remove": "Убрать",
+    "builder.repsCustom": "Свой диапазон",
+    "builder.repsFrom": "Повторы от",
+    "builder.repsTo": "Повторы до",
+    "history.searchPlaceholder": "Программа или упражнение",
+    "history.programFilterAria": "Программа",
+    "history.periodFilterAria": "Период",
+    "history.allPrograms": "Все программы",
+    "history.allTime": "Всё время",
+    "history.yearOption": "Весь {year} год",
+    "history.noMatches": "Ничего не найдено",
+    "history.resetFilters": "Сбросить",
+    "history.showMore": "Показать ещё",
+    "history.count12wFiltered": "{match} из {count} трен.",
+    "history.workoutCount": ({ n }) => (n => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? `${n} тренировка` : a >= 2 && a <= 4 && (b < 12 || b > 14) ? `${n} тренировки` : `${n} тренировок`; })(Number(n)),
     "app.name": "Тренировки",
     "app.splashTitle": "ТРЕНИРОВКИ",
     "app.description": "Учёт силовых тренировок: программы, сеты, таймер отдыха, прогресс.",
@@ -1002,6 +1024,28 @@ const DICT = {
   },
 
   en: {
+    "common.undo": "Undo",
+    "common.rename": "Rename",
+    "common.all": "All",
+    "workout.sumSets": "Sets",
+    "builder.sets": "Sets",
+    "builder.targetReps": "Target reps",
+    "builder.restBetweenSets": "Rest between sets",
+    "builder.remove": "Remove",
+    "builder.repsCustom": "Custom range",
+    "builder.repsFrom": "Reps from",
+    "builder.repsTo": "Reps to",
+    "history.searchPlaceholder": "Program or exercise",
+    "history.programFilterAria": "Program",
+    "history.periodFilterAria": "Period",
+    "history.allPrograms": "All programs",
+    "history.allTime": "All time",
+    "history.yearOption": "All of {year}",
+    "history.noMatches": "Nothing found",
+    "history.resetFilters": "Reset",
+    "history.showMore": "Show more",
+    "history.count12wFiltered": "{match} of {count} workouts",
+    "history.workoutCount": ({ n }) => `${n} ${Number(n) === 1 ? "workout" : "workouts"}`,
     "app.name": "Workouts",
     "app.splashTitle": "WORKOUTS",
     "app.description": "Strength training tracker: programs, sets, rest timer, progress.",
@@ -1824,6 +1868,9 @@ const FALLBACKS = {
   "workout.muscleIntensityLegend": { ru: "Интенсивность: светлый → тёмный", en: "Intensity: light → dark" },
   "workout.tapMuscleDetail": { ru: "Нажмите на мышцу на силуэте для деталей", en: "Tap a muscle on silhouette for details" }
 };
+
+/** Есть ли у ключа собственный перевод на этом языке (без подстановки с другого языка). */
+export const hasTranslation = (key, lang) => DICT[lang]?.[key] !== undefined || FALLBACKS[key]?.[lang] !== undefined;
 
 export function t(key, params = null) {
   const table = DICT[currentLang] || DICT.ru || {};
