@@ -3,7 +3,7 @@ import { editHistory, recoveryButton } from "./recovery.js";
 // Токены, плотности, компоненты и раскладки 1:1 по референс-концепту
 import {
   state, saveProgram, deleteProgram, saveExercise, getExercise, getProgram,
-  exportData,
+  exportData, downloadCsv, subscribe, getSession,
   activeSession, updateSettings, logBodyweight, deleteAccount, logoutProfile, uid,
   COMMON_LIBRARY_EXERCISES
 } from "../store.js";
@@ -14,6 +14,99 @@ import { sharedState } from "../shell.js";
 import { ensureExerciseInStore, PROGRAM_TEMPLATES } from "./programs.js";
 import { pickExercise, openExerciseForm } from "./exercises.js";
 import { applyTheme } from "./settings.js";
+import { mapMuscleToZones } from "../bodyMap.js";
+
+const tr = (ru, en) => isEn() ? en : ru;
+
+/* ---------- Обновление открытого раздела и устаревшие редакторы ---------- */
+
+/** Как хранит RTDB: без null и пустых коллекций, порядок ключей не важен. */
+function comparable(value) {
+  if (value == null || typeof value !== "object") return value;
+  const pairs = Object.keys(value).sort().map(k => [k, comparable(value[k])]).filter(([, v]) => v != null);
+  return pairs.length ? Object.fromEntries(pairs) : null;
+}
+const stable = value => JSON.stringify(comparable(value)) ?? "null";
+const byId = list => [...(list || [])].sort((a, b) => String(a.id).localeCompare(String(b.id)));
+const finished = () => byId(state.sessions.filter(s => s.status === "done"));
+
+const programSig = p => p ? stable({
+  ...p, archived: !!p.archived,
+  items: (p.items || []).map(({ _key, ...it }) => ({ sets: 3, targetReps: "", note: "", ...it }))
+}) : null;
+const exerciseSig = e => e ? stable({ archived: false, note: "", isBodyweight: false, ...e }) : null;
+const sessionSig = s => s ? stable(s) : null;
+
+/** Перерисовывает часть страницы, сохраняя прокрутку и фокус (элементы узнаются по data-fid или позиции). */
+function keepUi(root, draw) {
+  const active = document.activeElement;
+  let find = null;
+  if (active && active !== root && root.contains(active)) {
+    const fid = active.dataset.fid;
+    const path = [];
+    for (let el = active; el !== root; el = el.parentElement) path.unshift([...el.parentElement.children].indexOf(el));
+    const { tagName, selectionStart, selectionEnd, value } = active;
+    const typed = active.dataset.typed === "1";
+    find = next => {
+      const el = fid ? next.querySelector(`[data-fid="${cssEscape(fid)}"]`) : path.reduce((n, i) => n?.children[i], next);
+      if (!el || el.tagName !== tagName) return;
+      if (typed) { el.value = value; el.dataset.typed = "1"; }
+      el.focus({ preventScroll: true });
+      if (selectionStart != null) { try { el.setSelectionRange(selectionStart, selectionEnd); } catch { /* type=number */ } }
+    };
+  }
+  const scrollers = () => [root.closest?.(".desktop-view-container"), ...root.querySelectorAll("[data-scroll]")];
+  const tops = scrollers().map(el => el?.scrollTop || 0);
+  const next = draw() || root;
+  const restored = next === root ? scrollers() : [next.closest(".desktop-view-container"), ...next.querySelectorAll("[data-scroll]")];
+  restored.forEach((el, i) => { if (el) el.scrollTop = tops[i] || 0; });
+  find?.(next);
+}
+const cssEscape = s => String(s).replace(/["\\]/g, "\\$&");
+
+/** Раздел целиком строится заново, только когда меняются его данные. */
+function liveView(container, signature, render) {
+  let last = signature();
+  container.refresh = () => {
+    if (signature() === last) return;
+    last = signature();
+    keepUi(container, () => {
+      const next = render();
+      container.replaceWith(next);
+      return next;
+    });
+  };
+  return container;
+}
+
+function staleBar(text, actions) {
+  return h("div", { class: "staleBar", role: "alert" },
+    h("span", {}, text),
+    h("div", { class: "staleActs" }, actions.map(([act, label, run]) =>
+      h("button", { type: "button", class: act === "load" ? "btnP" : "btnGhost", dataset: { act }, onclick: run }, label))));
+}
+
+/* ---------- Мышечные группы ---------- */
+/** Зоны тела по названию группы. Трицепс и дельты разбираются раньше: «Трицепс (Lateral)» и «Side lateral» содержат «lat». */
+function muscleZones(muscle) {
+  const m = String(muscle || "").toLowerCase();
+  if (m.includes("трицепс") || m.includes("tricep")) return ["triceps"];
+  if (m.includes("дельт") || m.includes("delt") || m.includes("плеч") || m.includes("shoulder")) {
+    return m.includes("задн") || m.includes("rear") ? ["rear_delts"] : ["delts_front", "rear_delts"];
+  }
+  return mapMuscleToZones(m);
+}
+const PULL_ZONES = ["back", "traps", "biceps", "rear_delts"];
+const PUSH_ZONES = ["chest", "triceps", "delts_front"];
+const LEG_ZONES = ["quads", "hamstrings", "glutes", "calves_f", "calves_b"];
+/** Тяга/жим считаются балансом, пока одна сторона превышает другую не более чем в полтора раза. */
+const BALANCE_RATIO = 1.5;
+function movement(muscle) {
+  const zones = muscleZones(muscle);
+  if (zones.some(z => PUSH_ZONES.includes(z))) return "push";
+  if (zones.some(z => PULL_ZONES.includes(z))) return "pull";
+  return zones.some(z => LEG_ZONES.includes(z)) ? "legs" : null;
+}
 
 /* ==========================================================================
    1. ПРОГРАММЫ (КОНСТРУКТОР) — MASTER-DETAIL
@@ -56,44 +149,95 @@ export function renderDesktopPrograms() {
 
   let editingProgram = null;
   let isDirty = false;
+  let baseSig = null;     // версия, с которой взята копия (null — программа ещё не сохранялась)
+  let conflict = null;    // { sig, deleted } — в облаке уже другое
+  let placeholder = false; // пустая заготовка, пока программ нет
+  let busy = false;
   container.hasEdits = () => isDirty;
   container.canLeave = () => !isDirty || window.confirm(isEn()
     ? "Discard unsaved changes? Cancel to stay and save."
     : "Отбросить несохранённые изменения? Нажмите «Отмена», чтобы остаться и сохранить их.");
 
   function loadProgramForEdit(progId) {
-    if (progId === "new") {
-      editingProgram = {
-        id: uid(),
-        name: isEn() ? "New Program" : "Новая программа",
-        archived: false,
-        items: []
-      };
-      isDirty = true;
+    const found = progId === "new" ? null
+      : state.programs.find(p => p.id === progId) || state.programs.find(p => !p.archived);
+    const previous = editingProgram;
+    conflict = null;
+    placeholder = !found && progId !== "new";
+    if (found) {
+      editingProgram = structuredClone(found);
+      editingProgram.items = editingProgram.items || [];
+      // Та же программа в новой версии: раскрытые строки остаются раскрытыми
+      const oldItems = previous?.id === found.id ? [...previous.items] : [];
+      editingProgram.items.forEach(it => {
+        const i = oldItems.findIndex(x => x.exerciseId === it.exerciseId);
+        if (i >= 0) it._key = oldItems.splice(i, 1)[0]._key;
+        if (!it._key) it._key = uid();
+      });
+      sharedState.selectedProgramId = found.id;
+      baseSig = programSig(found);
+      isDirty = false;
     } else {
-      const found = state.programs.find(p => p.id === progId);
-      if (found) {
-        editingProgram = JSON.parse(JSON.stringify(found));
-        editingProgram.items = editingProgram.items || [];
-        editingProgram.items.forEach(it => { if (!it._key) it._key = uid(); });
-        isDirty = false;
-      } else if (state.programs.some(p => !p.archived)) {
-        editingProgram = structuredClone(state.programs.find(p => !p.archived));
-        editingProgram.items = editingProgram.items || [];
-        editingProgram.items.forEach(it => { if (!it._key) it._key = uid(); });
-        sharedState.selectedProgramId = editingProgram.id;
-        isDirty = false;
-      } else {
-        editingProgram = {
-          id: uid(),
-          name: isEn() ? "New Program" : "Новая программа",
-          archived: false,
-          items: []
-        };
-        isDirty = true;
-      }
+      editingProgram = { id: uid(), name: tr("Новая программа", "New Program"), archived: false, items: [] };
+      baseSig = null;
+      isDirty = progId === "new";
     }
     renderEditor();
+  }
+
+  /** Сверяет открытую копию с тем, что сейчас в программах. */
+  function syncEditor() {
+    if (busy || !editingProgram) return;
+    if (baseSig === null) {
+      if (placeholder && !isDirty && state.programs.some(p => !p.archived)) {
+        loadProgramForEdit(sharedState.selectedProgramId);
+        renderMasterList();
+      }
+      return;
+    }
+    const current = getProgram(editingProgram.id);
+    const deleted = !current || (current.archived && !editingProgram.archived);
+    const sig = deleted ? null : programSig(current);
+    if (sig === baseSig) {
+      if (conflict) { conflict = null; renderEditor(); }
+      return;
+    }
+    if (!isDirty) {
+      if (deleted) {
+        toast(tr("Программа удалена на другом устройстве", "Program was deleted on another device"));
+        sharedState.selectedProgramId = null;
+        loadProgramForEdit(null);
+      } else {
+        loadProgramForEdit(editingProgram.id);
+      }
+      renderMasterList();
+      return;
+    }
+    if (conflict && conflict.sig === sig) return;
+    conflict = { sig, deleted };
+    showConflict();
+  }
+
+  function showConflict() {
+    editorBox.querySelector(".staleBar")?.remove();
+    if (!conflict) return;
+    const { deleted, sig } = conflict;
+    const keep = () => {
+      conflict = null;
+      if (deleted) { baseSig = null; placeholder = false; } else baseSig = sig;
+      editorBox.querySelector(".staleBar")?.remove();
+    };
+    editorBox.prepend(staleBar(deleted
+      ? tr("Программа удалена на другом устройстве, а здесь есть несохранённые изменения.", "This program was deleted on another device, but you have unsaved changes here.")
+      : tr("Программа изменилась на другом устройстве, а здесь есть несохранённые изменения.", "This program changed on another device, but you have unsaved changes here."),
+    [
+      ["load", deleted ? tr("Отбросить мои", "Discard mine") : tr("Загрузить новую", "Load new version"), () => {
+        if (deleted) sharedState.selectedProgramId = null;
+        loadProgramForEdit(deleted ? null : editingProgram.id);
+        renderMasterList();
+      }],
+      ["keep", tr("Оставить мою", "Keep mine"), keep]
+    ]));
   }
 
   function startNewProgram() {
@@ -131,6 +275,7 @@ export function renderDesktopPrograms() {
       const card = h("button", {
         type: "button",
         class: "pCard" + (isSel ? " sel" : ""),
+        dataset: { fid: p.id },
         onclick: () => {
           container.selectProgram(p.id);
         }
@@ -200,9 +345,12 @@ export function renderDesktopPrograms() {
         confirmAction(
           isEn() ? `Delete program "${p.name}"?` : `Удалить программу «${p.name}»?`,
           () => {
+            busy = true;
             deleteProgram(p.id);
+            busy = false;
             toast(t("programs.deletedToast") || "Программа удалена");
             sharedState.selectedProgramId = null;
+            editingProgram = null;
             loadProgramForEdit(null);
             renderMasterList();
           }
@@ -266,18 +414,11 @@ export function renderDesktopPrograms() {
           updateStatus();
           edMeta.textContent = `≈ ${Math.round(p.items.reduce((n,x) => n + (x.sets || 3) * 3.5 + 1.5, 0))} мин · ${p.items.length} упр. · ${p.items.reduce((acc, it) => acc + (it.sets || 3), 0)} сетов · пересчитывается автоматически`;
           tabExercises.textContent = isEn() ? `Exercises ${p.items.length}` : `Упражнения ${p.items.length}`;
-        }));
+        }, addItem));
       } else if (sharedState.programEditorTab === "balance") {
         panelContainer.append(buildBalancePanel(p));
       } else if (sharedState.programEditorTab === "templates") {
-        panelContainer.append(buildTemplatesPanel(p, (newItems) => {
-          p.items = newItems;
-          isDirty = true;
-          updateStatus();
-          sharedState.programEditorTab = "exercises";
-          renderEditor();
-          renderMasterList();
-        }));
+        panelContainer.append(buildTemplatesPanel(() => editingProgram, applyItems));
       }
     }
 
@@ -289,7 +430,18 @@ export function renderDesktopPrograms() {
       class: "btnP",
       style: "flex:1;justify-content:center",
       onclick: () => {
+        syncEditor();
+        if (conflict) {
+          toast(tr("Сначала выберите, какую версию оставить", "Choose which version to keep first"));
+          editorBox.querySelector(".staleBar")?.scrollIntoView?.({ block: "nearest" });
+          return;
+        }
+        if (editingProgram !== p) return;
+        busy = true;
         saveProgram(structuredClone(p));
+        busy = false;
+        baseSig = programSig(getProgram(p.id));
+        placeholder = false;
         sharedState.selectedProgramId = p.id;
         isDirty = false;
         updateStatus();
@@ -302,6 +454,24 @@ export function renderDesktopPrograms() {
     const edFoot = h("div", { class: "edFoot" }, savePrimaryBtn);
 
     editorBox.append(edHead, edMeta, edTabs, panelContainer, edFoot);
+    showConflict();
+  }
+
+  // Изменения из диалогов всегда применяются к той копии, что открыта сейчас
+  function addItem(programId, newItem) {
+    if (editingProgram?.id !== programId) return;
+    editingProgram.items.push(newItem);
+    sharedState.expandedExerciseKeys.add(newItem._key);
+    isDirty = true;
+    renderEditor();
+  }
+  function applyItems(programId, items) {
+    if (editingProgram?.id !== programId) return;
+    editingProgram.items = items;
+    isDirty = true;
+    sharedState.programEditorTab = "exercises";
+    renderEditor();
+    renderMasterList();
   }
 
   // Initial load
@@ -320,10 +490,26 @@ export function renderDesktopPrograms() {
     renderMasterList();
   };
 
+  const listSig = () => stable([byId(state.programs), finished().map(s => [s.programId, s.startedAt])]);
+  const namesSig = () => stable(byId(state.exercises).map(e => [e.id, e.name, e.muscleGroup]));
+  let lastList = listSig(), lastNames = namesSig();
+  container.refresh = () => {
+    const names = namesSig();
+    if (names !== lastNames) {
+      lastNames = names;
+      keepUi(container, () => renderEditor());
+    }
+    keepUi(container, () => {
+      syncEditor();
+      const list = listSig();
+      if (list !== lastList) { lastList = list; renderMasterList(); }
+    });
+  };
+
   return container;
 }
 
-function buildExercisesPanel(program, onDirty) {
+function buildExercisesPanel(program, onDirty, onAdd) {
   const panel = h("div", { class: "edPanel on" });
   const items = program.items || [];
   let dragging = null;
@@ -331,7 +517,7 @@ function buildExercisesPanel(program, onDirty) {
     if (from === to || to < 0 || to >= items.length) return;
     items.splice(to, 0, items.splice(from, 1)[0]);
     onDirty();
-    const next = buildExercisesPanel(program, onDirty);
+    const next = buildExercisesPanel(program, onDirty, onAdd);
     panel.replaceWith(next);
     next.querySelectorAll(".drag")[to].focus();
   }
@@ -521,7 +707,7 @@ function buildExercisesPanel(program, onDirty) {
         items.splice(idx + 1, 0, copy);
         sharedState.expandedExerciseKeys.add(copy._key);
         onDirty();
-        panel.replaceWith(buildExercisesPanel(program, onDirty));
+        panel.replaceWith(buildExercisesPanel(program, onDirty, onAdd));
       }
     }, icon("copy", 14), t("builder.duplicate") || "Дублировать");
 
@@ -531,7 +717,7 @@ function buildExercisesPanel(program, onDirty) {
       onclick: () => {
         items.splice(idx, 1);
         onDirty();
-        panel.replaceWith(buildExercisesPanel(program, onDirty));
+        panel.replaceWith(buildExercisesPanel(program, onDirty, onAdd));
       }
     }, icon("trash", 14), t("builder.remove") || "Убрать");
 
@@ -560,10 +746,7 @@ function buildExercisesPanel(program, onDirty) {
           note: "",
           _key: uid()
         };
-        items.push(newIt);
-        sharedState.expandedExerciseKeys.add(newIt._key);
-        onDirty();
-        panel.replaceWith(buildExercisesPanel(program, onDirty));
+        onAdd(program.id, newIt);
       });
     }
   }, "+ " + (isEn() ? "Add exercise" : "Добавить упражнение"));
@@ -628,36 +811,32 @@ function buildBalancePanel(program) {
 
   // Находки анализа (ok / warn)
   const findingsBox = h("div", { style: "margin-top:18px" });
+  const volume = { push: 0, pull: 0, legs: 0 };
+  sortedMuscles.forEach(([mg, sets]) => { const kind = movement(mg); if (kind) volume[kind] += sets; });
+  const { push, pull, legs } = volume;
+  const find = (kind, text) => findingsBox.append(h("div", { class: "find " + kind }, h("i"), text));
 
-  const pullSets = (muscleSets["Спина"] || 0) + (muscleSets["Бицепс"] || 0);
-  const pushSets = (muscleSets["Грудь"] || 0) + (muscleSets["Трицепс"] || 0) + (muscleSets["Плечи"] || 0);
-  const legSets = (muscleSets["Квадрицепс"] || 0) + (muscleSets["Задняя поверхность бедра"] || 0) + (muscleSets["Ноги"] || 0) + (muscleSets["Икры"] || 0);
-
-  if (pullSets > 0 && pushSets > 0) {
-    const okItem = h("div", { class: "find ok" },
-      h("i"),
-      isEn()
-        ? `Balanced upper body: pulling and pushing volume (${pullSets} : ${pushSets} sets).`
-        : `Сбалансированный день верха: тянущие и толкающие объёмы (${pullSets} : ${pushSets} сетов).`
-    );
-    findingsBox.append(okItem);
+  if (push || pull) {
+    const ratio = `${pull} : ${push}`;
+    if (Math.max(push, pull) <= Math.min(push, pull) * BALANCE_RATIO) {
+      find("ok", tr(`Верх сбалансирован: тяги и жимы (${ratio} сетов).`, `Balanced upper body: pulling and pushing (${ratio} sets).`));
+    } else if (pull > push) {
+      find("warn", tr(`Перевес тяги: тяги к жимам ${ratio} сетов. Добавьте жимовые упражнения.`, `Pulling dominates: pull to push ${ratio} sets. Add pressing work.`));
+    } else {
+      find("warn", tr(`Перевес жима: тяги к жимам ${ratio} сетов. Добавьте тяговые упражнения.`, `Pushing dominates: pull to push ${ratio} sets. Add pulling work.`));
+    }
   }
 
-  if (legSets === 0) {
-    const warnItem = h("div", { class: "find warn" },
-      h("i"),
-      isEn()
-        ? "No leg work. For 2-3 sessions per week, add lower body exercises (squats/deadlifts)."
-        : "Нет работы ног. При 2-3 тренировках в неделю добавьте день низа или включите присед и тягу."
-    );
-    findingsBox.append(warnItem);
+  if (legs === 0) {
+    find("warn", tr("Нет работы ног. При 2-3 тренировках в неделю добавьте день низа или включите присед и тягу.",
+      "No leg work. For 2-3 sessions per week, add lower body exercises (squats/deadlifts)."));
   }
 
   panel.append(silhouetteWrap, findingsBox);
   return panel;
 }
 
-function buildTemplatesPanel(program, onApplyTemplate) {
+function buildTemplatesPanel(getEditing, onApplyTemplate) {
   const panel = h("div", { class: "edPanel on" });
 
   const descP = h("p", { class: "hint", style: "margin:0 0 12px" },
@@ -708,8 +887,9 @@ function buildTemplatesPanel(program, onApplyTemplate) {
           ? `Apply template "${tplName}"? Current exercises will be replaced.`
           : `Применить шаблон «${tplName}»? Состав упражнений будет заменён.`,
         () => {
-          const prevItems = JSON.parse(JSON.stringify(program.items || []));
           chosen.items.forEach(ensureExerciseInStore);
+          const { id: programId, items: current } = getEditing();
+          const prevItems = JSON.parse(JSON.stringify(current || []));
           const newItems = chosen.items.map(it => ({
             exerciseId: it.exerciseId,
             name: isEn() ? it.nameEn : it.name,
@@ -721,14 +901,14 @@ function buildTemplatesPanel(program, onApplyTemplate) {
             _key: uid()
           }));
 
-          onApplyTemplate(newItems);
+          onApplyTemplate(programId, newItems);
 
           // Undo тост на 10 секунд
           showUndoSnackbar(
             isEn() ? "Template applied" : "Шаблон применён",
             isEn() ? "Undo" : "Отменить",
             () => {
-              onApplyTemplate(prevItems);
+              onApplyTemplate(programId, prevItems);
               toast(isEn() ? "Template reverted" : "Шаблон отменён");
             },
             10000
@@ -803,8 +983,10 @@ export function renderDesktopProgress() {
   const avgTonnage = workoutsCount > 0 ? Math.round(totalTonnage / workoutsCount) : 0;
   const avgTimeMin = workoutsCount > 0 ? Math.round(totalDurationMin / workoutsCount) : 0;
 
-  // PRs (Личные рекорды)
+  // PRs (Личные рекорды): таблица — за всё время, KPI — рекорды, поставленные в выбранном периоде
   const prList = calcPersonalRecords(doneSessions);
+  const periodIds = new Set(filteredSessions.map(s => s.id));
+  const periodPrs = prList.filter(pr => periodIds.has(pr.sessionId)).length;
 
   // Расчёт реальных недельных трендов для sparklines (последние 6 недель)
   const nowTs = Date.now();
@@ -812,6 +994,11 @@ export function renderDesktopProgress() {
   const weeklyWorkouts = [0, 0, 0, 0, 0, 0];
   const weeklyTonnage = [0, 0, 0, 0, 0, 0];
   const weeklySets = [0, 0, 0, 0, 0, 0];
+  const weeklyPrs = [0, 0, 0, 0, 0, 0];
+  prList.forEach(pr => {
+    const diffWeeks = Math.floor((nowTs - pr.at) / weekMs);
+    if (diffWeeks >= 0 && diffWeeks < 6) weeklyPrs[5 - diffWeeks]++;
+  });
   doneSessions.forEach(s => {
     const t = s.endedAt || s.startedAt || 0;
     const diffWeeks = Math.floor((nowTs - t) / weekMs);
@@ -837,7 +1024,9 @@ export function renderDesktopProgress() {
     h("div", { class: "lab" }, t("progress.kpiWorkouts") || "Тренировок"),
     h("div", { class: "val" }, String(workoutsCount)),
     h("div", { class: "foot" },
-      h("span", {}, isEn() ? `in ${period} d.: ${workoutsCount}` : `за ${period} дн.: ${workoutsCount}`),
+      h("span", {}, period === "all"
+        ? tr(`за всё время: ${workoutsCount}`, `all time: ${workoutsCount}`)
+        : tr(`за ${period} дн.: ${workoutsCount}`, `in ${period} d.: ${workoutsCount}`)),
       createSparklineSvg(weeklyWorkouts.some(v => v > 0) ? weeklyWorkouts : [0, 0, 0, 0, 0, workoutsCount])
     )
   );
@@ -865,10 +1054,10 @@ export function renderDesktopProgress() {
   // KPI 4: Рекордов PR (span 3)
   const kpi4 = h("div", { class: "card sp3 kpi" },
     h("div", { class: "lab" }, t("progress.kpiPrs") || "Рекордов (PR)"),
-    h("div", { class: "val" }, String(prList.length)),
+    h("div", { class: "val" }, String(periodPrs)),
     h("div", { class: "foot" },
       h("span", {}, isEn() ? `avg time: ${avgTimeMin} min` : `ср. время: ${avgTimeMin} мин`),
-      createSparklineSvg([0, 0, Math.min(1, prList.length), Math.min(2, prList.length), Math.min(4, prList.length), prList.length])
+      createSparklineSvg(weeklyPrs)
     )
   );
 
@@ -982,7 +1171,10 @@ export function renderDesktopProgress() {
 
   dash.append(kpi1, kpi2, kpi3, kpi4, cardLoad, cardBalance, cardPr, cardExProgress, cardHeatmap);
   container.append(topbar, dash);
-  return container;
+  return liveView(container, () => stable([finished(), byId(state.programs), byId(state.exercises)]), () => {
+    sharedState.progressExerciseId = activeExId || null;
+    return renderDesktopProgress();
+  });
 }
 
 function getMonthName(idx) {
@@ -1033,10 +1225,6 @@ export function renderDesktopHistory() {
   const doneSessions = (state.sessions || []).filter(s => s.status === "done");
   doneSessions.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
 
-  if (!sharedState.selectedHistoryId && doneSessions.length > 0) {
-    sharedState.selectedHistoryId = doneSessions[0].id;
-  }
-
   // Суммарный объём
   const totalTonnage = doneSessions.reduce((sum, s) => sum + sessionStats(s).volume, 0);
 
@@ -1049,7 +1237,10 @@ export function renderDesktopHistory() {
   const exportCsvBtn = h("button", {
     type: "button",
     class: "quiet",
-    onclick: () => exportHistoryCsv(doneSessions)
+    onclick: () => {
+      downloadCsv(); // все завершённые тренировки, независимо от фильтра месяца
+      toast(tr("CSV файл экспортирован", "CSV exported"));
+    }
   }, t("history.exportCsv") || "Экспорт CSV");
 
   const topbar = h("header", { class: "topbar" }, title, countSub, spacer, exportCsvBtn);
@@ -1059,51 +1250,36 @@ export function renderDesktopHistory() {
   const leftCol = h("div", {});
   const rightCard = h("div", { class: "card" });
 
-  // Фильтр месяцев
-  const monthsSet = new Set();
+  // Фильтр месяцев: один и тот же месяц разных лет — разные кнопки
+  const monthKey = ts => { const d = new Date(ts || 0); return `${d.getFullYear()}-${d.getMonth()}`; };
+  const manyYears = new Set(doneSessions.map(s => new Date(s.startedAt || 0).getFullYear())).size > 1;
+  const months = new Map();
   doneSessions.forEach(s => {
-    if (s.startedAt) {
-      const dt = new Date(s.startedAt);
-      const m = getMonthName(dt.getMonth());
-      if (m) monthsSet.add(m);
-    }
+    if (!s.startedAt || months.has(monthKey(s.startedAt))) return;
+    const dt = new Date(s.startedAt);
+    months.set(monthKey(s.startedAt), getMonthName(dt.getMonth()) + (manyYears ? ` ${dt.getFullYear()}` : ""));
   });
 
   const monthChips = h("div", { class: "chips", style: "margin-bottom:12px;flex-wrap:wrap" });
-  const monthsArr = Array.from(monthsSet);
+  const curMonthFilter = months.has(sharedState.historyMonthFilter) ? sharedState.historyMonthFilter : "all";
 
-  const curMonthFilter = sharedState.historyMonthFilter || "all";
-
-  const allChip = h("button", {
-    type: "button",
-    class: "chip" + (curMonthFilter === "all" ? " on" : ""),
-    onclick: () => {
-      sharedState.historyMonthFilter = "all";
-      container.replaceWith(renderDesktopHistory());
-    }
-  }, t("common.all") || "Все");
-  monthChips.append(allChip);
-
-  monthsArr.forEach(mName => {
-    const chip = h("button", {
+  [["all", t("common.all") || "Все"], ...months].forEach(([key, label]) => {
+    monthChips.append(h("button", {
       type: "button",
-      class: "chip" + (curMonthFilter === mName ? " on" : ""),
+      class: "chip" + (curMonthFilter === key ? " on" : ""),
       onclick: () => {
-        sharedState.historyMonthFilter = mName;
+        sharedState.historyMonthFilter = key;
         container.replaceWith(renderDesktopHistory());
       }
-    }, mName);
-    monthChips.append(chip);
+    }, label));
   });
 
   leftCol.append(monthChips);
 
   // Список тренировок слева
-  const filteredSessions = doneSessions.filter(s => {
-    if (curMonthFilter === "all") return true;
-    const dt = new Date(s.startedAt || 0);
-    return getMonthName(dt.getMonth()) === curMonthFilter;
-  });
+  const filteredSessions = doneSessions.filter(s => curMonthFilter === "all" || monthKey(s.startedAt) === curMonthFilter);
+  const selectedSession = filteredSessions.find(s => s.id === sharedState.selectedHistoryId) || filteredSessions[0];
+  if (selectedSession) sharedState.selectedHistoryId = selectedSession.id;
 
   const hList = h("div", {});
   if (filteredSessions.length === 0) {
@@ -1112,9 +1288,9 @@ export function renderDesktopHistory() {
     filteredSessions.forEach(s => {
       const isSel = s.id === sharedState.selectedHistoryId;
       const prog = getProgram(s.programId);
-      const progName = s.name || prog?.name || (isEn() ? "Workout" : "Тренировка");
+      const progName = s.programName || s.name || prog?.name || (isEn() ? "Workout" : "Тренировка");
       const dt = new Date(s.startedAt || 0);
-      const dateStr = `${dt.getDate()} ${getMonthName(dt.getMonth())}, ${fmtTime(dt)}`;
+      const dateStr = `${dt.getDate()} ${getMonthName(dt.getMonth())}${manyYears ? ` ${dt.getFullYear()}` : ""}, ${fmtTime(dt)}`;
       const exCount = (s.entries || []).length;
       const exCountStr = isEn()
         ? `${exCount} ${exCount === 1 ? "exercise" : "exercises"}`
@@ -1126,6 +1302,7 @@ export function renderDesktopHistory() {
       const row = h("button", {
         type: "button",
         class: "hRow" + (isSel ? " sel" : ""),
+        dataset: { fid: s.id },
         onclick: () => {
           sharedState.selectedHistoryId = s.id;
           cols.querySelectorAll(".hRow").forEach(r => r.classList.toggle("sel", r === row));
@@ -1265,47 +1442,83 @@ export function renderDesktopHistory() {
     rightCard.append(delWorkoutBtn);
   }
 
-  const selectedSession = filteredSessions.find(s => s.id === sharedState.selectedHistoryId) || filteredSessions[0];
   renderDetail(selectedSession);
 
   cols.append(leftCol, rightCard);
   container.append(topbar, cols);
-  return container;
+  return liveView(container, () => stable([finished(), byId(state.programs), byId(state.exercises)]), renderDesktopHistory);
 }
 
 function openEditWorkoutDrawer(session, onSaved) {
   const content = h("div", { class: "stack", style: "gap:14px" });
   content.append(h("h3", {}, isEn() ? "Edit workout" : "Редактировать тренировку"));
 
+  const durationOf = s => String(s.durationMin || Math.round((s.finishedAt - s.startedAt) / 60000) || 45);
   const noteInput = h("textarea", {
     class: "input",
     style: "min-height:80px;resize:vertical",
-    placeholder: isEn() ? "Workout note…" : "Заметка о тренировке…"
-  }, session.note || "");
-
-  const durInput = h("input", {
-    type: "number",
-    class: "input",
-    value: session.durationMin || Math.round((session.finishedAt - session.startedAt) / 60000) || 45
+    placeholder: isEn() ? "Workout note…" : "Заметка о тренировке…",
+    oninput: () => { edited.add(noteInput); }
   });
+  const durInput = h("input", { type: "number", class: "input", oninput: () => { edited.add(durInput); } });
+
+  let base = session;          // версия, поверх которой пишем
+  let conflict = null;         // { current } — в облаке уже другое
+  let busy = false;
+  const edited = new Set();
+  /** Поля, которых пользователь не касался, берутся из новой версии. */
+  const fill = () => {
+    if (!edited.has(noteInput)) noteInput.value = base.note || "";
+    if (!edited.has(durInput)) durInput.value = durationOf(base);
+  };
+  fill();
+
+  const bar = h("div", { style: "display:contents" });
+  function sync() {
+    if (busy) return;
+    const current = getSession(session.id);
+    if (sessionSig(current) === sessionSig(base)) { conflict = null; clear(bar); return; }
+    if (!edited.size) {
+      if (current) { base = current; fill(); return; }
+      toast(tr("Тренировка удалена на другом устройстве", "Workout was deleted on another device"));
+      sh.close();
+      return;
+    }
+    if (conflict && sessionSig(conflict.current) === sessionSig(current)) return;
+    conflict = { current };
+    clear(bar).append(staleBar(current
+      ? tr("Тренировка изменилась на другом устройстве, а здесь есть несохранённые изменения.", "This workout changed on another device, but you have unsaved changes here.")
+      : tr("Тренировка удалена на другом устройстве. Сохранить изменения уже некуда.", "This workout was deleted on another device, so your changes cannot be saved."),
+    current ? [
+      ["load", tr("Загрузить новую", "Load new version"), () => { edited.clear(); base = current; fill(); conflict = null; clear(bar); }],
+      ["keep", tr("Оставить мою", "Keep mine"), () => { base = current; fill(); conflict = null; clear(bar); }]
+    ] : [["load", t("common.close") || "Закрыть", () => sh.close()]]));
+  }
 
   content.append(
+    bar,
     h("label", { class: "fLab" }, isEn() ? "Duration (min)" : "Длительность (мин)"),
     durInput,
     h("label", { class: "fLab" }, isEn() ? "Note" : "Заметка"),
     noteInput,
     h("button", {
       type: "button",
-      class: "btnP",
+      class: "btnP stretch",
       style: "justify-content:center",
       onclick: async () => {
+        sync();
+        if (conflict) { toast(tr("Сначала выберите, какую версию оставить", "Choose which version to keep first")); return; }
+        if (sh.closed) return;
         const durationMin = Math.round(Number(durInput.value));
         if (!Number.isFinite(durationMin) || durationMin < 1) {
           durInput.focus();
           return;
         }
-        if (!await editHistory(session, { ...session, note: noteInput.value.trim(), durationMin,
-          finishedAt: durationMin === session.durationMin ? session.finishedAt : session.startedAt + durationMin * 60000 })) return;
+        busy = true;
+        const ok = await editHistory(base, { ...base, note: noteInput.value.trim(), durationMin,
+          finishedAt: durationMin === base.durationMin ? base.finishedAt : base.startedAt + durationMin * 60000 });
+        busy = false;
+        if (!ok) return;
         toast(isEn() ? "Workout updated" : "Тренировка обновлена");
         sh.close();
         if (onSaved) onSaved();
@@ -1313,32 +1526,9 @@ function openEditWorkoutDrawer(session, onSaved) {
     }, t("common.save") || "Сохранить")
   );
 
-  const sh = sheet(content, { title: isEn() ? "Edit workout" : "Редактирование тренировки" });
-}
-
-function exportHistoryCsv(sessions) {
-  let csv = "Date,Program,Exercise,Set,Weight,Reps\n";
-  sessions.forEach(s => {
-    const dt = new Date(s.startedAt || 0).toISOString().split("T")[0];
-    const pName = (s.name || "Workout").replace(/"/g, '""');
-    (s.entries || []).forEach(e => {
-      const exName = (e.name || "Exercise").replace(/"/g, '""');
-      (e.sets || []).forEach((st, sIdx) => {
-        if (st.done) {
-          csv += `"${dt}","${pName}","${exName}",${sIdx + 1},${st.weight || 0},${st.reps || 0}\n`;
-        }
-      });
-    });
-  });
-
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `fitness-history-${new Date().toISOString().split("T")[0]}.csv`;
-  a.click();
-  URL.revokeObjectURL(url);
-  toast(isEn() ? "CSV exported" : "CSV файл экспортирован");
+  let unsubscribe = null;
+  const sh = sheet(content, { title: isEn() ? "Edit workout" : "Редактирование тренировки", onClose: () => unsubscribe?.() });
+  unsubscribe = subscribe(sync);
 }
 
 /* ==========================================================================
@@ -1348,23 +1538,38 @@ function exportHistoryCsv(sessions) {
 export function renderDesktopExercises() {
   const container = h("section", { class: "view on", id: "v-exercises" });
 
-  const exercises = (state.exercises || []).filter(e => !e.archived);
+  const activeExercises = () => (state.exercises || []).filter(e => !e.archived);
+  let exercises = activeExercises();
 
-  // Muscle groups
-  const groups = [
-    { id: "all", nameRu: "Все", nameEn: "All", match: () => true },
-    { id: "Грудь", nameRu: "Грудь", nameEn: "Chest", match: m => (m || "").includes("Грудь") },
-    { id: "Спина", nameRu: "Спина", nameEn: "Back", match: m => (m || "").includes("Спина") },
-    { id: "Ноги", nameRu: "Ноги", nameEn: "Legs", match: m => (m || "").includes("Ноги") || (m || "").includes("бедра") || (m || "").includes("Икры") || (m || "").includes("Ягодицы") },
-    { id: "Дельты", nameRu: "Плечи", nameEn: "Shoulders", match: m => (m || "").includes("дельт") || (m || "").includes("Дельт") || (m || "").includes("Плеч") },
-    { id: "Бицепс", nameRu: "Бицепс", nameEn: "Biceps", match: m => (m || "").includes("Бицепс") },
-    { id: "Трицепс", nameRu: "Трицепс", nameEn: "Triceps", match: m => (m || "").includes("Трицепс") },
-    { id: "Пресс", nameRu: "Пресс", nameEn: "Abs", match: m => (m || "").includes("Пресс") }
+  // Muscle groups: стандартные по зонам тела, остальные (свои) — отдельными карточками
+  const byZone = (...zones) => m => muscleZones(m).some(z => zones.includes(z));
+  const baseGroups = [
+    { id: "Грудь", nameRu: "Грудь", nameEn: "Chest", match: byZone("chest") },
+    { id: "Спина", nameRu: "Спина", nameEn: "Back", match: byZone("back", "traps") },
+    { id: "Ноги", nameRu: "Ноги", nameEn: "Legs", match: byZone(...LEG_ZONES) },
+    { id: "Дельты", nameRu: "Плечи", nameEn: "Shoulders", match: byZone("delts_front", "rear_delts") },
+    { id: "Бицепс", nameRu: "Бицепс", nameEn: "Biceps", match: byZone("biceps") },
+    { id: "Трицепс", nameRu: "Трицепс", nameEn: "Triceps", match: byZone("triceps") },
+    { id: "Пресс", nameRu: "Пресс", nameEn: "Abs", match: byZone("abs") }
   ];
-
-  if (!sharedState.selectedMuscleGroup) {
-    sharedState.selectedMuscleGroup = "Грудь";
+  const groupName = m => String(m || "").trim() || t("common.uncategorized");
+  let groups = [];
+  function buildGroups() {
+    const others = [...new Set(exercises.filter(e => !baseGroups.some(g => g.match(e.muscleGroup))).map(e => groupName(e.muscleGroup)))]
+      .sort((a, b) => a.localeCompare(b));
+    groups = [
+      { id: "all", nameRu: "Все", nameEn: "All", match: () => true },
+      ...baseGroups,
+      ...others.map(name => ({ id: name, nameRu: name, nameEn: name, match: m => groupName(m) === name }))
+    ];
+    // Палитра команд кладёт сюда название группы упражнения
+    const selected = sharedState.selectedMuscleGroup;
+    if (!selected) sharedState.selectedMuscleGroup = "Грудь";
+    else if (!groups.some(g => g.id === selected)) {
+      sharedState.selectedMuscleGroup = (groups.slice(1).find(g => g.match(selected)) || groups[1]).id;
+    }
   }
+  buildGroups();
 
   // Topbar
   const title = h("h1", {}, t("nav.exercises") || "Упражнения");
@@ -1420,6 +1625,7 @@ export function renderDesktopExercises() {
           const c = h("button", {
             type: "button",
             class: "pCard" + (isSel ? " sel" : ""),
+            dataset: { fid: ex.id },
             onclick: () => {
               sharedState.selectedExerciseId = ex.id;
               leftCol.querySelectorAll(".pCard").forEach(el => el.classList.toggle("sel", el === c));
@@ -1450,6 +1656,7 @@ export function renderDesktopExercises() {
       const card = h("button", {
         type: "button",
         class: "gCard" + (isSel ? " sel" : ""),
+        dataset: { fid: "group:" + g.id },
         onclick: () => {
           sharedState.selectedMuscleGroup = g.id;
           leftCol.querySelectorAll(".gCard").forEach(c => c.classList.toggle("sel", c === card));
@@ -1477,7 +1684,7 @@ export function renderDesktopExercises() {
     const listHead = h("div", { class: "secLabel", style: "margin: 14px 0 8px;" },
       `${gTitle.toUpperCase()} · ${curGroupExercises.length}`);
 
-    const exList = h("div", { class: "pList", style: "max-height: calc(100vh - 360px); overflow-y: auto; padding-right: 4px;" });
+    const exList = h("div", { class: "pList", dataset: { scroll: "1" }, style: "max-height: calc(100vh - 360px); overflow-y: auto; padding-right: 4px;" });
 
     if (curGroupExercises.length === 0) {
       exList.append(h("div", { class: "sub" }, isEn() ? "No exercises in this group" : "В этой группе пока нет упражнений"));
@@ -1487,6 +1694,7 @@ export function renderDesktopExercises() {
         const c = h("button", {
           type: "button",
           class: "pCard" + (isSel ? " sel" : ""),
+          dataset: { fid: ex.id },
           onclick: () => {
             sharedState.selectedExerciseId = ex.id;
             exList.querySelectorAll(".pCard").forEach(el => el.classList.toggle("sel", el === c));
@@ -1556,7 +1764,7 @@ export function renderDesktopExercises() {
         (entry.sets || []).forEach(st => {
           if (isCounted(st)) {
             vol += effectiveWeightKg(st, entry, session.bodyweightKg) * st.reps;
-            if (addedKg(st, entry) > bestW) {
+            if (addedKg(st, entry) > bestW || (addedKg(st, entry) === bestW && st.reps > bestR)) {
               bestW = addedKg(st, entry);
               bestR = st.reps || 0;
             }
@@ -1596,7 +1804,7 @@ export function renderDesktopExercises() {
       type: "button",
       class: "btnGhost",
       onclick: () => {
-        openExerciseForm(exercise, () => {
+        editExercise(exercise.id, () => {
           container.replaceWith(renderDesktopExercises());
         });
       }
@@ -1606,9 +1814,11 @@ export function renderDesktopExercises() {
       type: "button",
       class: "quiet",
       onclick: () => {
-        exercise.archived = !exercise.archived;
-        saveExercise(exercise);
-        toast(exercise.archived
+        const latest = getExercise(exercise.id);
+        if (!latest) return;
+        const archived = !latest.archived;
+        saveExercise({ ...latest, archived });
+        toast(archived
           ? (isEn() ? "Archived" : "В архиве")
           : (isEn() ? "Restored" : "Восстановлено"));
         container.replaceWith(renderDesktopExercises());
@@ -1637,7 +1847,91 @@ export function renderDesktopExercises() {
 
   cols.append(leftCol, rightCard);
   container.append(topbar, cols);
+
+  // Шапка с поиском не перестраивается: набранный текст и фокус остаются
+  const signature = () => stable([byId(state.exercises), finished(), state.settings.restSec]);
+  let last = signature();
+  container.refresh = () => {
+    if (signature() === last) return;
+    last = signature();
+    keepUi(container, () => {
+      exercises = activeExercises();
+      buildGroups();
+      countSub.textContent = isEn()
+        ? `${exercises.length} in base`
+        : `${exercises.length} ${pluralize(exercises.length, "упражнение", "упражнения", "упражнений")}`;
+      renderLeftCol();
+      const current = exercises.find(e => e.id === sharedState.selectedExerciseId) || exercises[0];
+      sharedState.selectedExerciseId = current?.id || null;
+      renderDetail(current);
+    });
+  };
   return container;
+}
+
+/**
+ * Форма из exercises.js сохраняет копию, снятую при открытии. Пока она открыта, следим за упражнением:
+ * без правок — открываем заново с новыми данными, с правками — не даём молча затереть.
+ */
+function editExercise(id, onSaved) {
+  const exercise = getExercise(id);
+  if (!exercise) return;
+  let base = exerciseSig(exercise), edited = false, conflict = null, unsubscribe = null;
+  openExerciseForm(exercise, saved => { unsubscribe?.(); onSaved?.(saved); });
+  const wrap = document.querySelector("#sheets > .sheet-wrap:last-child");
+  const form = wrap?.querySelector("form");
+  if (!form) return;
+
+  const gone = () => !wrap.isConnected || wrap.classList.contains("closing");
+  const bar = h("div", { style: "display:contents" });
+  form.prepend(bar);
+  form.addEventListener("input", () => { edited = true; });
+  form.addEventListener("click", e => {
+    if (e.target.closest(".ex-form-chip, .ex-form-rest-preset, .seg-btn, .step")) edited = true;
+  });
+
+  function close() {
+    unsubscribe?.();
+    wrap.querySelector(".sheet-head > button:last-child").click();
+    const confirm = document.querySelector("#sheets > .sheet-wrap:last-child");
+    if (confirm !== wrap) confirm.querySelector(".btn.primary")?.click(); // выбор уже сделан в баннере
+  }
+  function reload(deleted) {
+    close();
+    if (deleted) toast(tr("Упражнение удалено на другом устройстве", "Exercise was deleted on another device"));
+    else editExercise(id, onSaved);
+  }
+  function sync() {
+    if (gone()) return;
+    const current = getExercise(id);
+    const sig = exerciseSig(current);
+    if (sig === base) { conflict = null; clear(bar); return; }
+    if (!edited) { reload(!current); return; }
+    if (conflict && conflict.sig === sig) return;
+    conflict = { sig };
+    clear(bar).append(staleBar(current
+      ? tr("Упражнение изменилось на другом устройстве, а здесь есть несохранённые изменения.", "This exercise changed on another device, but you have unsaved changes here.")
+      : tr("Упражнение удалено на другом устройстве, а здесь есть несохранённые изменения.", "This exercise was deleted on another device, but you have unsaved changes here."),
+    [
+      ["load", current ? tr("Загрузить новую", "Load new version") : tr("Отбросить мои", "Discard mine"), () => reload(!current)],
+      ["keep", tr("Оставить мою", "Keep mine"), () => { base = sig; conflict = null; clear(bar); }]
+    ]));
+    bar.scrollIntoView?.({ block: "nearest" });
+  }
+
+  // Перехват на обёртке: до обработчиков самой формы
+  const guard = e => {
+    sync();
+    if (!conflict) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toast(tr("Сначала выберите, какую версию оставить", "Choose which version to keep first"));
+  };
+  wrap.addEventListener("submit", guard, true);
+  wrap.addEventListener("click", e => { if (e.target.closest("form .row.gap > .btn")) guard(e); }, true);
+  // Отложено: собственное сохранение или удаление формы успевает закрыть лист
+  const off = subscribe(() => queueMicrotask(() => (gone() ? off() : sync())));
+  unsubscribe = off;
 }
 
 function openAddToProgramModal(exercise) {
@@ -1653,8 +1947,13 @@ function openAddToProgramModal(exercise) {
         type: "button",
         class: "btn block",
         onclick: () => {
-          p.items = p.items || [];
-          p.items.push({
+          const current = getProgram(p.id);
+          if (!current) {
+            sh.close();
+            toast(tr("Программа удалена на другом устройстве", "Program was deleted on another device"));
+            return;
+          }
+          const items = [...(current.items || []), {
             exerciseId: exercise.id,
             name: exercise.name,
             muscleGroup: exercise.muscleGroup,
@@ -1663,8 +1962,8 @@ function openAddToProgramModal(exercise) {
             restSec: exercise.defaultRestSec ?? state.settings.restSec ?? 210,
             note: "",
             _key: uid()
-          });
-          saveProgram(p);
+          }];
+          saveProgram({ ...current, items });
           sh.close();
           toast(t("exercises.addedToProgramToast") || "Упражнение добавлено в программу");
         }
@@ -1890,7 +2189,9 @@ export function renderDesktopSettings() {
     style: "width:110px;text-align:right",
     placeholder: "75.0",
     value: bwVal ? String(bwVal) : "",
+    oninput: () => { bwInput.dataset.typed = "1"; },
     onchange: () => {
+      delete bwInput.dataset.typed;
       const n = Number(bwInput.value);
       if (n > 0) {
         logBodyweight(n);
@@ -2006,7 +2307,7 @@ export function renderDesktopSettings() {
   formsCol.append(secAppearance, secWorkout, secBody, secData, secApp, secAccount);
   cols.append(navBox, formsCol);
   container.append(topbar, cols);
-  return container;
+  return liveView(container, () => stable([state.settings, state.user]), renderDesktopSettings);
 }
 
 /* ==========================================================================
@@ -2629,19 +2930,20 @@ function pluralize(n, one, two, five) {
   return five;
 }
 
+/** Лучший e1RM по каждому упражнению; at/sessionId — когда он поставлен. Сессии идут по возрастанию даты. */
 function calcPersonalRecords(doneSessions) {
   const map = {};
   doneSessions.forEach(s => {
     (s.entries || []).forEach(e => {
       const ex = getExercise(e.exerciseId);
-      const name = ex?.name || e.name || "Упражнение";
+      const name = ex?.name || e.exerciseName || tr("Упражнение", "Exercise");
       (e.sets || []).forEach(st => {
         if (isCounted(st) && st.reps <= MAX_E1RM_REPS) {
           const load = effectiveWeightKg(st, e, s.bodyweightKg);
           if (!load) return;
           const e1 = epley(load, st.reps);
           if (!map[name] || e1 > map[name].e1rm) {
-            map[name] = { name, weight: load, reps: st.reps, e1rm: e1 };
+            map[name] = { name, weight: load, reps: st.reps, e1rm: e1, sessionId: s.id, at: s.startedAt || 0 };
           }
         }
       });
