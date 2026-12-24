@@ -8,11 +8,13 @@ import {
   guardedWrite, storageWarning, pendingCount, waitForSync, flushOfflineQueue, deleteUserBranch, onQueueChange
 } from "./db.js";
 import {
-  signIn, signUp, signOutUser, reauthenticate, deleteCurrentUser, sendReset, auth
+  signIn, signUp, signOutUser, reauthenticate, deleteCurrentUser, sendReset, updateUserName, auth
 } from "./auth.js";
 import { t, detectDefaultLang, setLang, isEn, localizeExercise, localizeProgram, localizeSession, localizeState, tMuscle } from "./i18n.js";
 
 export { saveDoc } from "./db.js";
+
+export const APP_VERSION = "1.1.0";
 
 const COLLECTIONS = ["exercises", "programs", "sessions", "meta"];
 /** Нечувствительные настройки внешнего вида на устройстве (язык/тема) — для экрана входа до авторизации. */
@@ -80,6 +82,7 @@ export const DEFAULT_SETTINGS = {
 
 export const state = {
   user: null, // { uid, email, displayName } — устанавливается после входа (Firebase Auth)
+  profile: null, // документ meta/profile; имя из него главнее имени из Auth
   sharedExercises: [],
   exercises: [], programs: [], sessions: [],
   bodyweightLog: [],
@@ -179,6 +182,7 @@ export function activateUserSession(user) {
   setSpaceUser(user.uid);
   if (getSpaceUser() !== user.uid) throw new Error("Invalid uid");
   state.user = { uid: user.uid, email: user.email || "", displayName: user.displayName || "" };
+  state.profile = null;
   state.exercises = [];
   state.programs = [];
   state.sessions = [];
@@ -199,6 +203,7 @@ export function clearSession() {
   if (state.user?.email) lastEmail = state.user.email;
   setSpaceUser(null);
   state.user = null;
+  state.profile = null;
   state.exercises = [];
   state.programs = [];
   state.sessions = [];
@@ -328,6 +333,14 @@ export function init(onProgress) {
               localizeState(state);
             }
           }
+          // meta/profile синхронизируется между устройствами и переживает перезагрузку,
+          // а старые версии писали новое имя только сюда (в Auth оставалось прежнее).
+          const profile = docs.find(d => d.id === "profile");
+          if (profile) {
+            state.profile = profile;
+            const name = String(profile.displayName || "").trim();
+            if (name && state.user) state.user.displayName = name;
+          }
           const bw = docs.find(d => d.id === "bodyweight");
           if (bw) {
             state.bodyweightLog = toArray(bw.items).filter(x => x && x.weight > 0).sort((a, b) => a.t - b.t);
@@ -357,6 +370,32 @@ export function init(onProgress) {
     // не блокируем интерфейс навсегда, если снапшот не пришёл (например, нет сети и кэш пуст)
     setTimeout(() => { if (!resolved) { resolved = true; resolve(); } }, 2500);
   });
+}
+
+/* ---------- Профиль ---------- */
+/**
+ * Смена имени: сначала Auth (без сети или при ошибке ничего не меняется), затем meta/profile.
+ * synced: false — запись в базу осталась в офлайн-очереди и уйдёт позже.
+ */
+export async function updateDisplayName(value, timeoutMs = 8000) {
+  const name = String(value || "").trim().slice(0, 60);
+  const owner = getSpaceUser();
+  const offline = () => Object.assign(new Error("offline"), { code: "auth/network-request-failed" });
+  // Пока meta не загружена, запись профиля затёрла бы его остальные поля.
+  if (!name || !owner || navigator.onLine === false || !state.loaded.meta) throw offline();
+  await updateUserName(name);
+  if (owner !== getSpaceUser()) throw new Error("Account changed");
+  const profile = { ...state.profile, id: "profile", displayName: name };
+  state.profile = profile;
+  state.user.displayName = name;
+  let timer;
+  const synced = await Promise.race([
+    saveDoc("meta", profile).then(() => true, e => { console.error(e); return false; }),
+    new Promise(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); })
+  ]);
+  clearTimeout(timer);
+  emit();
+  return { synced };
 }
 
 /* ---------- Настройки и собственный вес тела ---------- */

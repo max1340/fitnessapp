@@ -4,6 +4,11 @@ export const getDatabase = () => ({}), ref = (_,path) => path,
   update = set, onValue = () => () => {}, app = {}, auth = {currentUser:{uid:'tester1'}},
   authErrorMessage = String, signIn = set, signUp = set, signOutUser = set, reauthenticate = set, deleteCurrentUser = async () => { if (globalThis.failAuth) throw Error("network"); }, sendReset = set;
 
+export const updateUserName = async name => {
+  if (globalThis.failAuth) throw Object.assign(Error("network"), { code:"auth/network-request-failed" });
+  globalThis.authName = name;
+};
+
 export async function runTransaction(path, fn) {
   const current = globalThis.remote?.get(path) ?? null;
   const value = fn(current);

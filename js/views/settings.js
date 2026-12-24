@@ -1,6 +1,6 @@
 import { recoveryButton } from "./recovery.js";
 ﻿import { h, clear, sheet, toast, confirmDialog, parseNum, fmtNum, fmtRest, icon, haptic } from "../ui.js";
-import { state, updateSettings, exportData, downloadCsv, unitLabel, logoutProfile, doneSessions, pendingCount, waitForSync, flushOfflineQueue, logBodyweight, deleteAccount, saveDoc } from "../store.js";
+import { state, updateSettings, exportData, downloadCsv, unitLabel, logoutProfile, doneSessions, pendingCount, waitForSync, flushOfflineQueue, logBodyweight, deleteAccount, updateDisplayName, APP_VERSION } from "../store.js";
 import { authErrorMessage, sendReset } from "../auth.js";
 import { t, getLang } from "../i18n.js";
 import { isStandalone, promptPwaInstall } from "../pwa.js";
@@ -88,15 +88,18 @@ function openProfileSheet(onUpdate) {
     type: "button",
     onclick: async () => {
       const nextName = nameInp.value.trim();
-      if (nextName) {
-        if (state.user) {
-          state.user.displayName = nextName;
-          saveDoc("meta", { id: "profile", displayName: nextName }).catch(console.error);
-        }
-        haptic("success");
-        toast(t("settings.nameSaved"));
+      if (!nextName) return;
+      saveBtn.disabled = true;
+      try {
+        const { synced } = await updateDisplayName(nextName);
+        haptic(synced ? "success" : "warning");
+        toast(t(synced ? "settings.nameSaved" : "app.syncStatusPending"));
         if (onUpdate) onUpdate();
         if (prSheet) prSheet.close();
+      } catch (err) {
+        haptic("error");
+        toast(authErrorMessage(err));
+        saveBtn.disabled = false;
       }
     }
   }, t("common.save"));
@@ -536,7 +539,7 @@ export function openSettings() {
       row(
         t("settings.version"),
         null,
-        h("span", { class: "stg-version-badge" }, "1.4.2 · " + t("settings.versionCurrent"))
+        h("span", { class: "stg-version-badge" }, APP_VERSION)
       )
     );
 

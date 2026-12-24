@@ -5,7 +5,7 @@ import { renderBodyMap } from "../bodyMap.js";
 import { openExerciseHistory } from "./exercises.js";
 import { t, tMuscle } from "../i18n.js";
 import {
-  liSeries, movingAverage, changeOverWeeks, personalRecords, pickBaseline, byStart, formatNum,
+  liSeries, movingAverage, changeOverWeeks, personalRecords, pickBaseline, canBeBaseline, byStart, formatNum,
   entryTopWeight, entryE1rm, entryVolume, sessionStats, fromKg, LI_WEIGHTS
 } from "../metrics.js";
 
@@ -431,16 +431,18 @@ export function mount(root) {
         clear(exChartsBox);
         const info = exMap.get(exId);
         if (!info) return;
+        const unit = allPrs.get(exId)?.unit ?? info.unit; // те же единицы, что и в рекордах
         const rows = [];
         done.forEach(s => {
           const entries = (s.entries || []).filter(e => e.exerciseId === exId);
           if (!entries.length) return;
-          const w = Math.max(...entries.map(e => entryTopWeight(e) ?? -1)), e1 = Math.max(...entries.map(e => entryE1rm(e) ?? -1));
-          const v = entries.reduce((a, e) => a + entryVolume(e), 0);
+          const bw = s.bodyweightKg ?? 0; // как в personalRecords
+          const w = Math.max(...entries.map(e => entryTopWeight(e, bw) ?? -1)), e1 = Math.max(...entries.map(e => entryE1rm(e, bw) ?? -1));
+          const v = entries.reduce((a, e) => a + entryVolume(e, bw), 0);
           if (w < 0 && v <= 0) return;
-          rows.push({ t: s.startedAt, w: w >= 0 ? fromKg(w, info.unit) : null, e1: e1 >= 0 ? fromKg(e1, info.unit) : null, v: fromKg(v, info.unit) });
+          rows.push({ t: s.startedAt, w: w >= 0 ? fromKg(w, unit) : null, e1: e1 >= 0 ? fromKg(e1, unit) : null, v: fromKg(v, unit) });
         });
-        const u = unitLabel(info.unit);
+        const u = unitLabel(unit);
         const mk = (title, key, unitText) => {
           const p = rows.filter(r => r[key] !== null).map(r => ({ t: r.t, y: r[key], label: `${formatNum(r[key], 1)} ${unitText}` }));
           return h("div", {}, h("h3", { class: "group" }, title), lineChart(p, { height: 150, fmt: v => formatNum(v, key === "v" ? 0 : 1), label: title }));
@@ -468,7 +470,7 @@ export function mount(root) {
     const cur = pickBaseline(done, program.baselineSessionId);
     const choose = id => { haptic("success"); saveProgram({ ...program, baselineSessionId: id }); sh.close(); toast(t("progress.baselineUpdatedToast")); paint(); };
     list.append(h("button", { class: "list-item", type: "button", onclick: () => choose(null) }, h("span", { class: "grow" }, h("strong", {}, t("progress.baselineAuto")))));
-    [...done].reverse().forEach(s => list.append(h("button", { class: "list-item" + (cur && cur.id === s.id ? " current" : ""), type: "button", onclick: () => choose(s.id) },
+    done.filter(canBeBaseline).reverse().forEach(s => list.append(h("button", { class: "list-item" + (cur && cur.id === s.id ? " current" : ""), type: "button", onclick: () => choose(s.id) },
       h("span", { class: "grow" }, h("strong", {}, fmtDate(s.startedAt, true)), h("small", { class: "muted" }, `${s.durationMin ?? "?"} ${t("workout.minUnit")}`)), cur && cur.id === s.id ? icon("check", 18) : null)));
     const sh = sheet(h("div", { class: "stack" }, h("p", { class: "muted" }, t("progress.baselineDesc")), list), { title: t("progress.baselineTitle"), full: true });
   }
