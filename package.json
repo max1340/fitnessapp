@@ -1,5 +1,7 @@
 {
   "devDependencies": {
+    "@anthropic-ai/sdk": "1.25.0",
+    "esbuild": "0.28.2",
     "fake-indexeddb": "^6.2.9",
     "jsdom": "^26.1.0",
     "playwright-core": "^1.66.1"
@@ -8,6 +10,8 @@
     "test": "node --test tests/*.mjs",
     "test:browser": "node tests/browser.test.js",
     "test:desktop": "node tests/desktop.test.cjs",
-    "verify": "npm test && npm run test:browser && npm run test:desktop"
+    "test:food": "node tests/food.browser.cjs",
+    "build:anthropic": "node vendor/build.mjs",
+    "verify": "npm test && npm run test:browser && npm run test:desktop && npm run test:food"
   }
 }

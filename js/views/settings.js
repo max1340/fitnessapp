@@ -5,6 +5,7 @@ import { fromKg, formatNum, bodyweightToKg, bodyweightLimits } from "../metrics.
 import { authErrorMessage, sendReset } from "../auth.js";
 import { t, getLang } from "../i18n.js";
 import { isStandalone, promptPwaInstall } from "../pwa.js";
+import { foodStrings } from "../foodStrings.js";
 
 
 export function applyTheme() {
@@ -584,6 +585,9 @@ export function openSettings() {
     /* Сборка экрана */
     wrap.append(
       profileCard,
+      // Тестовая страница открывается каждый день, поэтому стоит вне сворачиваемых разделов.
+      h("div", { class: "stg-card" }, row(foodStrings().menuTitle, foodStrings().menuSub,
+        h("span", { class: "stg-chevron" }, icon("chevronRight", 18)), () => location.assign("food.html"))),
       buildCategory("appearance", t("settings.appearanceGroup"), appearanceCard),
       buildCategory("workout", t("settings.workoutGroup"), workoutCard),
       buildCategory("body", t("settings.bodyMetricsGroup"), bodyCard),

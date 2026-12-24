@@ -1,4 +1,5 @@
 import { keepCopy, forgetCopies } from "./backups.js";
+import { forgetPhotos } from "./foodPhotos.js";
 import { convertWeight, fromKg, formatNum } from "./metrics.js";
 ﻿// Хранилище состояния в памяти поверх Firebase Realtime Database + локального офлайн-кэша.
 // Аккаунт = пользователь Firebase Auth; все данные и локальные ключи привязаны к uid.
@@ -234,6 +235,7 @@ export async function deleteAccount(password) {
     removed = true;
     clearLocalUserData(uidNow);
     await forgetCopies(uidNow);
+    await forgetPhotos(uidNow).catch(e => console.warn("food photos:", e)); // миниатюры не должны сорвать удаление аккаунта
     if (auth.currentUser?.uid !== uidNow) throw new Error("Account changed");
     await deleteCurrentUser();
   } catch (e) {
