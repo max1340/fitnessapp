@@ -31,9 +31,9 @@
 .fd-row-kcal strong { font-size: 18px; line-height: 1.2; }
 
 /* ---------- Нижняя панель ---------- */
-.fd-bar { position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: min(100%, var(--col)); z-index: 30; display: grid; grid-template-columns: 1fr auto auto; gap: 8px; padding: 10px 12px calc(var(--safe-b) + 10px); background: var(--card); border-top: 1px solid var(--line); }
+.fd-bar { position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: min(100%, var(--col)); z-index: 30; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; padding: 10px 12px calc(var(--safe-b) + 10px); background: var(--card); border-top: 1px solid var(--line); }
 .fd-bar .btn { min-height: 56px; }
-.fd-shoot { padding: 0 10px; }
+.fd-shoot { padding: 0 10px; min-width: 0; }
 .fd-side { flex-direction: column; gap: 3px; min-width: 72px; padding: 0 8px; font-size: 12px; }
 
 /* ---------- Приём пищи ---------- */

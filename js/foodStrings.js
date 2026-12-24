@@ -15,7 +15,7 @@ const RU = {
   connectTitle: "Подключите ИИ", connectText: "Чтобы считать калории по фото, нужен ключ OpenRouter, Google или Claude. Вписывать еду вручную можно и без него.",
   connectBtn: "Ввести ключ",
   empty: "За этот день записей нет", emptyHint: "Сфотографируйте еду, и здесь появятся калории.",
-  takePhoto: "Сфотографировать", gallery: "Галерея", manual: "Вручную",
+  takePhoto: "Снять еду", gallery: "Галерея", manual: "Вручную",
 
   newMeal: "Новый приём пищи", meal: "Приём пищи", photoAlt: "Фото еды", untitled: "Приём пищи",
   thinking: "Считаю калории…", recalculating: "Пересчитываю…",

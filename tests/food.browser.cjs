@@ -93,6 +93,8 @@ async function open(browser, name) {
     if (hostname === "www.gstatic.com" || pathname === "/js/auth.js")
       return route.fulfill({ body: stub, contentType: "text/javascript", headers: { "Access-Control-Allow-Origin": "*" } });
     if (hostname === "fitness.invalid" && pathname === "/") return route.fulfill({ contentType: "text/html", body: "<title>home</title>" });
+    // Шрифт на телефоне может оказаться шире, чем здесь: вёрстку проверяем самым широким из обычных.
+    if (pathname === "/food.css" && !shots) return route.fulfill({ contentType: "text/css", body: readFileSync("food.css", "utf8") + '\n* { font-family: Verdana, "DejaVu Sans", sans-serif !important; }' });
     if (hostname === "fitness.invalid" && /^\/(js\/(views\/)?\w+\.js|vendor\/anthropic\.js|firebase-config\.js|styles\.css|food\.(html|css)|icons\/icon.svg)$/.test(pathname))
       return route.fulfill({ path: pathname.slice(1) });
     return route.abort();
@@ -138,8 +140,8 @@ async function diary(browser) {
   await noOverflow("empty day");
   await shot("1-empty");
 
-  // Без ключа «Сфотографировать» ведёт к вводу ключа. OpenRouter выбран сразу, список моделей приходит с сервера.
-  await button("Сфотографировать").tap();
+  // Без ключа «Снять еду» ведёт к вводу ключа. OpenRouter выбран сразу, список моделей приходит с сервера.
+  await button("Снять еду").tap();
   await model.locator("optgroup").nth(1).waitFor({ state: "attached" });
   assert.deepEqual(await model.locator("optgroup").nth(1).locator("option").allTextContents(), ["Acme: Vision (free): 0 / 0 $"], "only models that can do the job");
   assert.equal(await model.locator("option").first().textContent(), "Google: Gemini Helium: 2 / 9 $", "today's price");
