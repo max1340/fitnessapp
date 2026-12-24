@@ -76,6 +76,20 @@ test("typing preserves focus, plate label and manual reps", ()=>{
   assert.deepEqual(sets.map(s=>s.reps),[14,7,14]);
 });
 
+test("a digit typed right after focus is not selected and lost",t=>{
+  t.mock.timers.enable({apis:["setTimeout"]});
+  const {input}=fixture("Жим штанги",60);
+  const el=input(0), selected=()=>el.value.slice(el.selectionStart,el.selectionEnd);
+  el.focus();
+  assert.equal(selected(),"60","typing replaces the old value at once");
+  el.value="6"; el.setSelectionRange(1,1);
+  el.dispatchEvent(new window.Event("input"));
+  t.mock.timers.tick(10);
+  assert.equal(selected(),"","a late timer must not select what was just typed");
+  el.blur(); el.focus(); el.setSelectionRange(1,1); // the tap itself moves the caret
+  t.mock.timers.tick(10);
+  assert.equal(selected(),"6");
+});
 test("cancelled swipe and last set are protected",t=>{
   t.mock.timers.enable({apis:["setTimeout"]});
   const {sets,card}=fixture();

@@ -112,8 +112,15 @@ export function entryCard(entry, ctx) {
       // Keep the focused input and the pressed button mounted.
       refreshRows.forEach(refresh => refresh());
     }
-    inp.addEventListener("input", () => update(parseNum(inp.value), false));
-    inp.addEventListener("focus", () => setTimeout(() => inp.select(), 0));
+    // Select at once, and again after the tap has moved the caret. Typing cancels
+    // the second one: it would select the first digit, and the next would erase it.
+    let selectTimer = null;
+    inp.addEventListener("input", () => { clearTimeout(selectTimer); update(parseNum(inp.value), false); });
+    inp.addEventListener("focus", () => {
+      inp.select();
+      clearTimeout(selectTimer);
+      selectTimer = setTimeout(() => inp.select(), 0);
+    });
     const bump = d => update(Math.max(min, round((set[key] ?? 0) + d)), true);
 
     // Long-press auto-increment with acceleration
