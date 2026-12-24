@@ -14,7 +14,7 @@ import { t, detectDefaultLang, setLang, isEn, localizeExercise, localizeProgram,
 
 export { saveDoc } from "./db.js";
 
-export const APP_VERSION = "1.1.0";
+export const APP_VERSION = "1.2.0";
 
 const COLLECTIONS = ["exercises", "programs", "sessions", "meta"];
 /** Нечувствительные настройки внешнего вида на устройстве (язык/тема) — для экрана входа до авторизации. */

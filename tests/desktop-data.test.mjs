@@ -418,4 +418,5 @@ test("exercise charts include bodyweight for pull-ups", async () => {
   assert.doesNotMatch($("#v-exercises .card").textContent, /0 кг × 0/);
 });
 
-test.after(() => window.close());
+// Смена раздела откладывает сверку истории в ui.js: даём ей закончиться, иначе она обратится к закрытому окну.
+test.after(async () => { await tick(50); window.close(); });

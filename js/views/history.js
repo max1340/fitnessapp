@@ -5,6 +5,8 @@ import { sessionStats, formatNum } from "../metrics.js";
 import { entryCard } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
 import { buildEntry, showSummary, openSessionShare } from "./workout.js";
+import { availableRecapYears, recapCard } from "./recap.js";
+import { recapSeason } from "../recap.js";
 import { t, isEn } from "../i18n.js";
 
 function dayKey(ts) {
@@ -270,13 +272,14 @@ export function mount(root) {
   const periodSel = h("select", { class: "hist-period", "aria-label": t("history.periodFilterAria") });
   const filters = h("div", { class: "hist-filters" }, input, programSel, periodSel);
   const summary = h("div", { class: "hist-summary" });
+  const recap = h("div", { class: "hist-recap" });
   const list = h("div", { class: "list hist-list" });
   const moreBtn = h("button", { class: "btn block hist-more", type: "button", onclick: () => showMore() }, t("history.showMore"));
   const csvBtn = h("button", {
     class: "btn secondary block csv-export-btn", type: "button",
     onclick: () => { downloadCsv(); toast(t("history.csvDownloadedToast")); }
   }, icon("download", 16), t("history.downloadCsvBtn"));
-  root.append(h("div", { class: "stack" }, heat, filters, summary, list, moreBtn, csvBtn));
+  root.append(h("div", { class: "stack" }, heat, filters, recap, summary, list, moreBtn, csvBtn));
 
   const isFiltered = () => !!(view.query.trim() || view.program || view.period);
 
@@ -343,8 +346,21 @@ export function mount(root) {
     filtersChanged();
   }
 
+  /** «Итоги» выбранного в фильтре года, иначе последнего; текущий год — только когда он заканчивается. */
+  function renderRecap() {
+    const current = new Date().getFullYear();
+    const picked = Number(view.period.slice(2, 6)) || null;
+    const year = availableRecapYears(state).find(y =>
+      (y < current || y === recapSeason()) && (!picked || y === picked));
+    const card = year && !view.query.trim() && !view.program ? recapCard(year) : null;
+    clear(recap);
+    if (card) recap.append(card);
+    recap.hidden = !card;
+  }
+
   function render() {
     match();
+    renderRecap();
     const filtered = isFiltered();
     clear(heat).append(buildHeatmap(items, openEditor, filtered ? new Set(matched.map(x => x.s.id)) : null));
 

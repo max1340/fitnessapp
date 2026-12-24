@@ -237,8 +237,8 @@ test("finishing a workout in the evening reaches the day's copy", async () => {
 });
 
 test("settings show the real version and no unverified freshness claim", () => {
-  assert.equal(store.APP_VERSION, "1.1.0");
+  assert.equal(store.APP_VERSION, "1.2.0");
   clearSheets();
   settings.openSettings();
-  assert.equal(document.querySelector("#sheets .stg-version-badge").textContent, "1.1.0");
+  assert.equal(document.querySelector("#sheets .stg-version-badge").textContent, "1.2.0");
 });

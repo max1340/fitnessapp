@@ -176,7 +176,8 @@ export function mapMuscleToZones(muscleGroup) {
   if (m.includes("трицепс") || m.includes("tricep")) return ["triceps"];
   if (m.includes("задняя дельт") || m.includes("задние дельт") || m.includes("rear")) return ["rear_delts"];
   if (m.includes("средняя дельт") || m.includes("дельт") || m.includes("плеч") || m.includes("delt") || m.includes("shoulder")) return ["delts_front", "rear_delts"];
-  if (m.includes("пресс") || /(?<![а-яё])кора?(?![а-яё])/.test(m) || m.includes("abs") || m.includes("core")) return ["abs"];
+  // Без lookbehind: Safari до 16.4 на нём не загрузит весь модуль.
+  if (m.includes("пресс") || /(^|[^а-яё])кора?($|[^а-яё])/.test(m) || m.includes("abs") || m.includes("core")) return ["abs"];
   if (m.includes("ягодиц") || m.includes("glute")) return ["glutes"];
   if (m.includes("икр") || m.includes("голен") || m.includes("calf") || m.includes("calves")) return ["calves_f", "calves_b"];
   if (m.includes("квадр") || m.includes("quad")) return ["quads"];
