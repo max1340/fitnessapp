@@ -165,7 +165,10 @@ export const ZONES = [
 export function mapMuscleToZones(muscleGroup) {
   const m = String(muscleGroup || "").toLowerCase().trim();
   if (!m) return [];
-  if (m.includes("спин") || m.includes("широч") || m.includes("back") || m.includes("lat")) return ["back", "traps"];
+  // «forearms» содержит «rear», а «предплечья» — «плеч»: проверяем раньше дельт.
+  if (m.includes("предплеч") || m.includes("forearm")) return ["forearms_f", "forearms_b"];
+  // Только слово «lat/lats»: «Triceps (Lateral)» и «Lateral delts» — не спина.
+  if (m.includes("спин") || m.includes("широч") || m.includes("back") || /\blats?\b|latissimus/.test(m)) return ["back", "traps"];
   if (m.includes("трапец") || m.includes("trap")) return ["traps"];
   if (m.includes("груд") || m.includes("chest") || m.includes("pec")) return ["chest"];
   if (m.includes("бицепс бедр") || m.includes("задняя поверхн") || m.includes("hamstring")) return ["hamstrings"];
@@ -173,8 +176,7 @@ export function mapMuscleToZones(muscleGroup) {
   if (m.includes("трицепс") || m.includes("tricep")) return ["triceps"];
   if (m.includes("задняя дельт") || m.includes("задние дельт") || m.includes("rear")) return ["rear_delts"];
   if (m.includes("средняя дельт") || m.includes("дельт") || m.includes("плеч") || m.includes("delt") || m.includes("shoulder")) return ["delts_front", "rear_delts"];
-  if (m.includes("предплеч") || m.includes("forearm")) return ["forearms_f", "forearms_b"];
-  if (m.includes("пресс") || m.includes("кор") || m.includes("abs") || m.includes("core")) return ["abs"];
+  if (m.includes("пресс") || /(?<![а-яё])кора?(?![а-яё])/.test(m) || m.includes("abs") || m.includes("core")) return ["abs"];
   if (m.includes("ягодиц") || m.includes("glute")) return ["glutes"];
   if (m.includes("икр") || m.includes("голен") || m.includes("calf") || m.includes("calves")) return ["calves_f", "calves_b"];
   if (m.includes("квадр") || m.includes("quad")) return ["quads"];
