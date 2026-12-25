@@ -1,6 +1,6 @@
 // Service worker: app shell (precache) + runtime-кэш модулей Firebase с CDN gstatic.
 // Увеличивайте CACHE_VERSION при каждом релизе, чтобы клиенты обновили оболочку.
-const CACHE_VERSION = "v81";
+const CACHE_VERSION = "v82";
 const SHELL_CACHE = "fitness-shell-" + CACHE_VERSION;
 const RUNTIME_CACHE = "fitness-runtime-" + CACHE_VERSION;
 
@@ -11,6 +11,7 @@ const SHELL = [
   "js/recap.js", "js/recapStrings.js", "js/views/recap.js", "js/backups.js", "js/views/recovery.js", "js/views/history.js", "js/views/settings.js", "js/views/entryCard.js", "js/views/desktopViews.js",
   // vendor/anthropic.js сюда не входит: он нужен только вместе с сетью и докачивается при первом фото
   "js/food.js", "js/foodAi.js", "js/foodRest.js", "js/foodClaude.js", "js/foodApp.js", "js/foodPhotos.js", "js/foodStrings.js",
+  "js/foodEstimate.js", "js/foodServer.js", "js/foodKeys.js", "js/foodJobs.js", "js/foodMeal.js", "js/foodSettings.js", "js/foodAdmin.js", "js/foodWeek.js",
   "icons/icon.svg", "icons/icon-maskable.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png", "icons/apple-touch-icon.png"
 ];
 // Основные модули Firebase кэшируем сразу (best effort), остальные чанки — при первом обращении.
@@ -85,6 +86,7 @@ self.addEventListener("fetch", event => {
   // Ответы API авторизации и базы данных никогда не кэшируем и не перехватываем.
   if (/(^|\.)googleapis\.com$/.test(url.hostname) || /(^|\.)firebasedatabase\.app$/.test(url.hostname) ||
       /(^|\.)firebaseio\.com$/.test(url.hostname) || url.pathname.startsWith("/__/auth/")) return;
+  if (url.pathname === "/native-photo.jpg") return; // снимок из Android-приложения: не кэшируем
   if (url.origin === self.location.origin) {
     if (req.mode === "navigate") {
       const fallback = url.pathname.includes("desktop") ? "desktop.html" : "index.html";

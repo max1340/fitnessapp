@@ -1,0 +1,15 @@
+// Сервер общего ключа для страницы «Еда». Выкладка: npx wrangler deploy --config worker/wrangler.jsonc
+// Секретов здесь нет: ключ ИИ владелец вводит в панели управления, хранится он в Durable Object.
+{
+  "name": "fitness-food",
+  "main": "index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "ORIGIN": "https://fitnessapp-8wn7.onrender.com",
+    "DATABASE": "https://fitness-app-ea2b0-default-rtdb.europe-west1.firebasedatabase.app"
+  },
+  "durable_objects": { "bindings": [{ "name": "VAULT", "class_name": "Vault" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Vault"] }]
+}

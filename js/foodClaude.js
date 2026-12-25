@@ -69,7 +69,7 @@ export const claude = {
         system,
         output_config: { effort: "medium", ...(schema && { format: { type: "json_schema", schema } }) },
         messages: [{ role: "user", content: [
-          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: base64 } },
+          ...(base64 ? [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: base64 } }] : []),
           { type: "text", text }
         ] }],
         ...(model.fallback ? { fallbacks: "default", betas: ["server-side-fallback-2026-07-01"] } : {})

@@ -5,8 +5,9 @@ import { JSDOM } from "jsdom";
 
 const { window } = new JSDOM("", { url: "https://test.invalid" });
 for (const k of ["window", "document", "localStorage"]) globalThis[k] = window[k];
-const { cleanItem, isEmptyItem, scaleItem, totals, readMeal, addDays, mealsOfDay, isSameDay } = await import("../js/food.js");
-const { SERVICES, findService, serviceOfKey, readAnswer } = await import("../js/foodAi.js");
+const { cleanItem, isEmptyItem, scaleItem, portionOf, totals, readMeal, addDays, mealsOfDay, isSameDay, frequentMeals, weekStart, weekStats } = await import("../js/food.js");
+const { SERVICES, findService, serviceOfKey } = await import("../js/foodAi.js");
+const { readAnswer } = await import("../js/foodEstimate.js");
 const { claudeText, claudeCost } = await import("../js/foodClaude.js");
 const { statusError, openrouterText, googleText, googleCost, usableModels } = await import("../js/foodRest.js");
 const { foodStrings } = await import("../js/foodStrings.js");
@@ -47,6 +48,36 @@ test("days are calendar days", () => {
 });
 
 const code = read => { try { read(); } catch (e) { return e.code; } };
+
+test("a portion scales everything, even without a weight", () => {
+  assert.deepEqual(portionOf({ name: "Суп", grams: 0, kcal: 151, p: 7.5, f: 3, c: 10 }, 1.5), { name: "Суп", grams: 0, kcal: 227, p: 11.3, f: 4.5, c: 15 });
+});
+
+const dish = (t, title, kcal = 100, p = 10) => ({ id: "food-" + t + title, t, title, items: [cleanItem({ name: "x", kcal, p })] });
+
+test("frequent dishes: the latest entry of each, most frequent first", () => {
+  const now = new Date(2026, 5, 20, 12).getTime(), ago = n => addDays(now, -n);
+  const meals = [dish(ago(1), "Суп"), dish(ago(9), "Каша", 200), dish(ago(2), "каша ", 300), dish(ago(70), "Торт"), dish(ago(71), "Торт"), dish(ago(3), ""), dish(ago(3), "Вода", 0)];
+  assert.deepEqual(frequentMeals(meals, now).map(m => [m.title, m.items[0].kcal]), [["каша ", 300], ["Суп", 100]]);
+  assert.equal(frequentMeals(meals, now, 1).length, 1);
+});
+
+test("week summary: Monday to Sunday, averages without today and empty days", () => {
+  const now = new Date(2026, 2, 26, 15).getTime(); // четверг; в эту неделю в Европе переводят часы
+  const start = weekStart(now), on = (i, hour) => new Date(2026, 2, 23 + i, hour).getTime();
+  assert.equal(start, new Date(2026, 2, 23).getTime());
+  assert.equal(weekStart(on(6, 23)), start, "Sunday evening is still this week");
+  const meals = [dish(on(0, 8), "a", 1000, 50), dish(on(0, 20), "b", 800, 40), dish(on(2, 9), "c", 2200, 110), dish(on(3, 9), "today", 300, 5), dish(on(-1, 9), "before", 9000)];
+  const weights = [{ t: on(-9, 8), weight: 82 }, { t: on(2, 8), weight: 80.5 }, { t: on(1, 8), weight: 81 }, { t: on(8, 8), weight: 70 }];
+  const sessions = [{ status: "done", startedAt: on(1, 18), durationMin: 61.6 }, { status: "done", startedAt: on(6, 23) }, { status: "active", startedAt: on(3, 9) }, { status: "done", startedAt: on(7, 0) }];
+  const week = weekStats({ meals, weights, sessions }, start, now);
+  assert.deepEqual(week.days.map(d => d.kcal), [1800, 0, 2200, 300, 0, 0, 0]);
+  assert.deepEqual([week.kcal, week.p, week.full, week.workouts, week.minutes], [2000, 100, 2, 2, 62]);
+  assert.deepEqual(week.weight, { kg: 80.5, change: -1.5 });
+  const next = weekStats({ meals: [], weights: [weights[1]], sessions: [] }, addDays(start, 7), now);
+  assert.deepEqual([next.kcal, next.p, next.weight, next.workouts], [null, null, null, 0]);
+  assert.equal(weekStats({ meals: [], weights: [weights[1]] }, start, now).weight.change, null, "one weigh-in is not a change");
+});
 
 test("AI answer becomes diary items", () => {
   const lunch = JSON.stringify({ is_food: true, title: "Обед", comment: "Масло на глаз", items: [

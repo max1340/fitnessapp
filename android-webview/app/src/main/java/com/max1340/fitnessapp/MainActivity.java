@@ -13,19 +13,31 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import java.io.ByteArrayInputStream;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.InputStream;
+import java.util.Collections;
+
 public class MainActivity extends Activity {
     private static final String HOST = "fitnessapp-8wn7.onrender.com";
-    private static final int GALLERY = 1, CAMERA = 2;
+    private static final String SITE = "https://" + HOST;
+    private static final String SNAP = "com.max1340.fitnessapp.SNAP"; // long press on the icon: res/xml/shortcuts.xml
+    private static final int GALLERY = 1, CAMERA = 2, SNAP_CAMERA = 3;
 
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback; // the page waits for this answer: without it the next tap is ignored
+    private volatile boolean photoWaiting; // read on WebView's network thread
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -67,6 +79,17 @@ public class MainActivity extends Activity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return openOutside(request.getUrl());
             }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return servePhoto(request);
+            }
+        });
+        ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+                return servePhoto(request);
+            }
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
@@ -75,7 +98,7 @@ public class MainActivity extends Activity {
                 answerFileChooser(null);
                 fileCallback = callback;
                 try {
-                    if (params.isCaptureEnabled()) openCamera();
+                    if (params.isCaptureEnabled()) openCamera(CAMERA);
                     else startActivityForResult(params.createIntent(), GALLERY);
                     return true;
                 } catch (ActivityNotFoundException | SecurityException e) {
@@ -89,9 +112,46 @@ public class MainActivity extends Activity {
 
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
+        } else if (isSnap(getIntent())) {
+            webView.loadUrl(SITE + "/food.html"); // stays here if the person cancels the camera
+            snap();
         } else {
-            webView.loadUrl("https://" + HOST);
+            webView.loadUrl(SITE);
         }
+    }
+
+    /** Reopening the app from the list of recent apps repeats the old intent: the camera is not wanted then. */
+    private static boolean isSnap(Intent intent) {
+        return SNAP.equals(intent.getAction()) && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0;
+    }
+
+    private void snap() {
+        try {
+            openCamera(SNAP_CAMERA);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            webView.loadUrl(SITE + "/food.html");
+        }
+    }
+
+    /** The food page asks for the photo at this address of the site: only the site's own pages can read it. */
+    private void showPhoto() {
+        photoWaiting = true;
+        webView.loadUrl(SITE + "/food.html?photo");
+    }
+
+    private WebResourceResponse servePhoto(WebResourceRequest request) {
+        Uri url = request.getUrl();
+        if (!HOST.equals(url.getHost()) || !"/native-photo.jpg".equals(url.getPath())) return null;
+        InputStream photo = null;
+        if (photoWaiting) {
+            try {
+                photo = new FileInputStream(PhotoProvider.file(this));
+            } catch (FileNotFoundException e) { /* answered with 404 below */ }
+        }
+        photoWaiting = false;
+        boolean found = photo != null;
+        return new WebResourceResponse("image/jpeg", null, found ? 200 : 404, found ? "OK" : "Not Found",
+                Collections.singletonMap("Cache-Control", "no-store"), found ? photo : new ByteArrayInputStream(new byte[0]));
     }
 
     /** The app itself stays here. Other sites go to the browser: Google refuses to sign in inside a WebView. */
@@ -105,11 +165,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void openCamera() {
+    private void openCamera(int requestCode) {
         PhotoProvider.file(this).delete(); // an empty result must not return the previous photo
         startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
                 .putExtra(MediaStore.EXTRA_OUTPUT, PhotoProvider.PHOTO)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION), CAMERA);
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION), requestCode);
     }
 
     @Override
@@ -117,9 +177,11 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == GALLERY) {
             answerFileChooser(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
-        } else if (requestCode == CAMERA) {
+        } else {
             boolean taken = resultCode == RESULT_OK && PhotoProvider.file(this).length() > 0;
-            answerFileChooser(taken ? new Uri[]{PhotoProvider.PHOTO} : null);
+            // No page to answer: the photo came from the icon, or Android closed the app while the camera was open.
+            if (taken && fileCallback == null) showPhoto();
+            else answerFileChooser(taken ? new Uri[]{PhotoProvider.PHOTO} : null);
         }
     }
 

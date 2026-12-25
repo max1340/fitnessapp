@@ -6,7 +6,7 @@ import { convertWeight, fromKg, formatNum } from "./metrics.js";
 import {
   watchCollection, saveDoc, removeDoc, bulkSave, bulkRemove,
   setSpaceUser, getSpaceUser, watchSharedExercises, lsGetUser, lsSetUser, clearLocalUserData,
-  guardedWrite, storageWarning, pendingCount, waitForSync, flushOfflineQueue, deleteUserBranch, onQueueChange
+  guardedWrite, storageWarning, pendingCount, waitForSync, flushOfflineQueue, deleteUserBranch, updateRoot, onQueueChange
 } from "./db.js";
 import {
   signIn, signUp, signOutUser, reauthenticate, deleteCurrentUser, sendReset, updateUserName, auth
@@ -233,6 +233,8 @@ export async function deleteAccount(password) {
   try {
     await deleteUserBranch();
     removed = true;
+    await updateRoot({ ["foodAccess/" + uidNow]: null, ["foodRequests/" + uidNow]: null })
+      .catch(e => console.warn("food access:", e)); // правила базы могут быть старыми: удалению аккаунта это не мешает
     clearLocalUserData(uidNow);
     await forgetCopies(uidNow);
     await forgetPhotos(uidNow).catch(e => console.warn("food photos:", e)); // миниатюры не должны сорвать удаление аккаунта

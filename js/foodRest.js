@@ -86,7 +86,7 @@ export const openrouter = {
       max_tokens: MAX_TOKENS,
       messages: [
         { role: "system", content: system },
-        { role: "user", content: [{ type: "text", text }, { type: "image_url", image_url: { url: "data:image/jpeg;base64," + base64 } }] }
+        { role: "user", content: [{ type: "text", text }, ...(base64 ? [{ type: "image_url", image_url: { url: "data:image/jpeg;base64," + base64 } }] : [])] }
       ],
       ...(schema && {
         response_format: { type: "json_schema", json_schema: { name: "meal", strict: true, schema } },
@@ -128,7 +128,7 @@ export const google = {
   async ask({ key, modelId, system, text, base64, schema, signal }) {
     const body = await call(`${GOOGLE}${modelId}:generateContent`, { "x-goog-api-key": key }, { signal, body: {
       systemInstruction: { parts: [{ text: system }] },
-      contents: [{ role: "user", parts: [{ text }, { inlineData: { mimeType: "image/jpeg", data: base64 } }] }],
+      contents: [{ role: "user", parts: [{ text }, ...(base64 ? [{ inlineData: { mimeType: "image/jpeg", data: base64 } }] : [])] }],
       generationConfig: { maxOutputTokens: MAX_TOKENS, ...(schema && { responseFormat: { text: { mimeType: "APPLICATION_JSON", schema } } }) }
     } });
     return { text: googleText(body), model: body.modelVersion || modelId, cost: googleCost(body.usageMetadata, this.models.find(m => m.id === modelId)) };

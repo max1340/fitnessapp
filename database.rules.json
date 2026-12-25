@@ -26,9 +26,34 @@
         ".read": "auth != null",
         ".write": "auth != null && root.child('fitnessApp/admins').child(auth.uid).val() === true"
       },
+      "foodAccess": {
+        ".read": "auth != null && root.child('fitnessApp/admins').child(auth.uid).val() === true",
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && (root.child('fitnessApp/admins').child(auth.uid).val() === true || (auth.uid === $uid && !newData.exists()))",
+          ".validate": "newData.hasChildren(['email', 't'])",
+          "name": { ".validate": "newData.isString() && newData.val().length <= 80" },
+          "email": { ".validate": "newData.isString() && newData.val().length <= 254" },
+          "t": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        }
+      },
+      "foodRequests": {
+        ".read": "auth != null && root.child('fitnessApp/admins').child(auth.uid).val() === true",
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid",
+          ".write": "auth != null && (auth.uid === $uid || (root.child('fitnessApp/admins').child(auth.uid).val() === true && !newData.exists()))",
+          ".validate": "newData.hasChildren(['email', 't'])",
+          "name": { ".validate": "newData.isString() && newData.val().length <= 80" },
+          "email": { ".validate": "newData.isString() && newData.val() === auth.token.email" },
+          "t": { ".validate": "newData.isNumber()" },
+          "$other": { ".validate": false }
+        }
+      },
       "admins": {
         ".read": false,
-        ".write": false
+        ".write": false,
+        "$uid": { ".read": "auth != null && auth.uid === $uid" }
       }
     }
   }

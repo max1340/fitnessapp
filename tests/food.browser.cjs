@@ -59,12 +59,34 @@ async function answerAi(route, ai) {
     usage: { input_tokens: 2500, output_tokens: 600 }, content: [{ type: "text", text }] });
 }
 
+/** Сервер общего ключа. Сам он проверяется в worker.test.mjs, здесь важно, как ведёт себя страница. */
+async function answerServer(route, ai) {
+  const request = route.request(), { server } = ai, headers = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "*" };
+  const send = (json, status = 200) => route.fulfill({ status, json, headers });
+  if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+  assert.equal((await request.allHeaders()).authorization, "Bearer id-token");
+  const action = `${request.method()} ${new URL(request.url()).pathname}`;
+  const status = () => send(server.config ? { ready: true, service: server.config.service, ...(server.admin && { model: server.config.model, limit: server.config.limit, tail: server.config.key.slice(-4) }) } : { ready: false, service: null });
+  if (action === "GET /status") return status();
+  if (action === "DELETE /key") { server.config = null; return status(); }
+  const body = request.postDataJSON();
+  if (action === "PUT /key") {
+    if (body.key && body.key !== KEYS[body.service]) return send({ error: { code: "key", detail: "" } }, 502);
+    server.config = { ...body, key: body.key || server.config.key };
+    return status();
+  }
+  server.calls.push(body);
+  if (server.wait) await server.wait;
+  if (server.fail) return send({ error: { code: server.fail, detail: "" } }, 502);
+  return send({ isFood: true, title: LUNCH.title, comment: LUNCH.comment, model: "google/gemini-helium", cost: 0.0083, items: LUNCH.items.map(({ protein, fat, carbs, ...it }) => ({ ...it, p: protein, f: fat, c: carbs })) });
+}
+
 /** Страница с подменённой сетью и помощники для неё. */
-async function open(browser, name) {
+async function open(browser, name, { remote = {}, server = null } = {}) {
   const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 }, locale: "ru-RU", serviceWorkers: "block" });
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
-  const errors = [], ai = { reply: LUNCH, calls: [], offlineList: false };
+  const errors = [], ai = { reply: LUNCH, calls: [], offlineList: false, server };
   page.on("pageerror", e => errors.push(e.message));
   page.on("console", m => { if (m.type() === "error" && !m.text().startsWith("Failed to load")) errors.push(m.text()); });
 
@@ -72,25 +94,36 @@ async function open(browser, name) {
   const stub = readFileSync("tests/firebase.stub.js", "utf8")
     .replace("globalThis.writes.push([path,data]);", "remoteWrite(path,data);")
     .replace("globalThis.writes.push([path,null])", "remoteWrite(path,null)")
-    .replace("onValue = () => () => {}", "onValue = (path,cb) => { if (!sessionStorage.silent) queueMicrotask(() => cb({ val: () => remoteRead(path) })); return () => {}; }") +
+    .replace("onValue = () => () => {}", "onValue = remoteWatch")
+    .replace("uid:'tester1'}", "uid:'tester1',getIdToken:async()=>'id-token'}") +
     "export const MIN_PASSWORD_LEN=8,waitForInitialAuth=async()=>sessionStorage.guest?null:({uid:'tester1',displayName:'Алексей',email:'test@example.org'}),onAuthChange=()=>()=>{};";
-  await context.addInitScript(() => {
-    const all = () => JSON.parse(sessionStorage.getItem("remote") || "{}");
+  await context.addInitScript(start => {
+    if (!sessionStorage.getItem("remote")) sessionStorage.setItem("remote", JSON.stringify(start));
+    const all = () => JSON.parse(sessionStorage.getItem("remote") || "{}"), watchers = [];
     window.remoteWrite = (p, data) => {
       const map = all();
       const put = (k, v) => { if (v === null) delete map[k]; else map[k] = JSON.parse(JSON.stringify(v, (_, x) => (x === null ? undefined : x))); };
-      if (/\/users\/\w+$/.test(p)) for (const [k, v] of Object.entries(data)) put(`${p}/${k}`, v); else put(p, data);
+      if (/^fitnessApp$|\/users\/\w+$/.test(p)) for (const [k, v] of Object.entries(data)) put(`${p}/${k}`, v); else put(p, data);
       sessionStorage.setItem("remote", JSON.stringify(map));
+      if (p === "fitnessApp") for (const [path, cb] of watchers) if (/\/food/.test(path)) cb({ val: () => remoteRead(path) }); // доступ меняется на лету
+    };
+    window.remoteWatch = (path, cb) => {
+      if (!sessionStorage.silent) { watchers.push([path, cb]); queueMicrotask(() => cb({ val: () => remoteRead(path) })); }
+      return () => { const i = watchers.findIndex(w => w[1] === cb); if (i >= 0) watchers.splice(i, 1); };
     };
     window.remoteRead = p => {
+      if (p in all()) return all()[p];
       const found = Object.entries(all()).filter(([k]) => k.startsWith(p + "/"));
       return found.length ? Object.fromEntries(found.map(([k, v]) => [k.slice(p.length + 1), v])) : null;
     };
     window.remoteFood = () => Object.values(all()).filter(d => String(d.id).startsWith("food-"));
-  });
+  }, remote);
   await context.route("**/*", async route => {
     const { hostname, pathname } = new URL(route.request().url());
     if (["openrouter.ai", "generativelanguage.googleapis.com", "api.anthropic.com"].includes(hostname)) return answerAi(route, ai);
+    if (hostname === "food.invalid") return answerServer(route, ai);
+    if (pathname === "/firebase-config.js") return route.fulfill({ contentType: "text/javascript", body: readFileSync("firebase-config.js", "utf8").replace(/FOOD_SERVER = ".*?"/, `FOOD_SERVER = "${server ? "https://food.invalid" : ""}"`) }); // живой сервер тестам не нужен
+    if (pathname === "/native-photo.jpg" && ai.native) return route.fulfill({ body: ai.native, contentType: "image/jpeg" });
     if (hostname === "www.gstatic.com" || pathname === "/js/auth.js")
       return route.fulfill({ body: stub, contentType: "text/javascript", headers: { "Access-Control-Allow-Origin": "*" } });
     if (hostname === "fitness.invalid" && pathname === "/") return route.fulfill({ contentType: "text/html", body: "<title>home</title>" });
@@ -104,7 +137,7 @@ async function open(browser, name) {
   const button = label => page.getByRole("button", { name: label, exact: true });
   const items = page.locator(".fd-item");
   await page.goto("https://fitness.invalid/food.html");
-  await page.getByText("Подключите ИИ").waitFor();
+  await page.locator(".fd-summary").waitFor();
   // Снимок больше, чем нужно ИИ: проверяем уменьшение.
   const photo = { name: "lunch.png", mimeType: "image/png", buffer: Buffer.from(await page.evaluate(() => {
     const c = document.createElement("canvas"); c.width = 2400; c.height = 1800;
@@ -116,7 +149,8 @@ async function open(browser, name) {
     field: (item, i) => items.nth(item).locator(".fd-fields input").nth(i), // вес, ккал, Б, Ж, У
     total: page.locator(".fd-total strong"),
     status: page.locator(".fd-status"),
-    meals: page.locator(".fd-meal"),
+    meals: page.locator(".fd-meal:not(.fd-job)"),
+    jobs: page.locator(".fd-job"),
     camera: page.locator("input[type=file][capture]"),
     gallery: page.locator("input[type=file]:not([capture])"),
     key: page.locator(".sheet input[type=password]"),
@@ -129,13 +163,13 @@ async function open(browser, name) {
     remoteFood: () => page.evaluate(() => remoteFood()),
     shot: async id => { if (shots) { await page.waitForTimeout(400); await page.screenshot({ path: path.join(shots, `${name}-${id}.png`) }); } },
     noOverflow: async where => assert.deepEqual(await page.evaluate(() => Array.from(document.querySelectorAll("body *"))
-      .filter(el => el.clientWidth > 0 && el.getBoundingClientRect().right > innerWidth + 1).map(el => el.className?.baseVal ?? el.className).slice(0, 5)), [], "overflow: " + where)
+      .filter(el => el.clientWidth > 0 && !el.closest(".fd-quick .btn") && el.getBoundingClientRect().right > innerWidth + 1).map(el => el.className?.baseVal ?? el.className).slice(0, 5)), [], "overflow: " + where)
   };
 }
 
 /** Главный сценарий с ключом OpenRouter: ключ, фото, правка, дневник, очередь, экраны. */
 async function diary(browser) {
-  const { page, ai, errors, photo, button, items, field, total, status, meals, camera, gallery, key, model, closeSheet, sheetsClosed, stored, remoteFood, shot, noOverflow } = await open(browser, "diary");
+  const { page, ai, errors, photo, button, items, field, total, status, meals, camera, gallery, key, model, closeSheet, sheetsClosed, stored, remoteFood, shot, noOverflow, jobs } = await open(browser, "diary");
   const dayKcal = page.locator(".fd-kcal strong");
   assert.equal(await dayKcal.textContent(), "0");
   await noOverflow("empty day");
@@ -144,7 +178,7 @@ async function diary(browser) {
   // Камера открывается и без ключа: снимок ждёт, пока ключ введут. OpenRouter выбран сразу, список моделей приходит с сервера.
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button("Снять еду").tap()]);
   await chooser.setFiles(photo);
-  await status.getByText("Фото готово").waitFor();
+  await status.getByText("нужен ключ ИИ").waitFor();
   assert.equal(ai.calls.length, 0);
   await shot("2-photo-without-key");
   await status.getByRole("button", { name: "Ввести ключ" }).tap();
@@ -251,14 +285,101 @@ async function diary(browser) {
   assert.equal((await remoteFood()).length, 1);
   await sheetsClosed();
 
-  // Закрытие во время расчёта отменяет запрос и ничего не записывает.
+  // Лист закрыт во время расчёта: строка в списке дня. Страницу убрали совсем: расчёт повторяется при следующем открытии и сам становится записью.
   ai.reply = "hang";
   await camera.setInputFiles(photo);
   await status.getByText("Считаю калории").waitFor();
   await shot("4-thinking");
   await closeSheet();
+  await page.getByText("Посчитаю и запишу сам").waitFor();
   await sheetsClosed();
+  await jobs.getByText("считается").waitFor();
+  await shot("4-background");
   assert.equal((await remoteFood()).length, 1);
+  ai.reply = LUNCH;
+  await page.reload();
+  await page.getByText("Записано: Курица с рисом, 508 ккал").waitFor();
+  assert.equal(await jobs.count(), 0);
+  assert.equal(await meals.count(), 2);
+  await meals.nth(1).locator("img").waitFor();
+  assert.equal(await dayKcal.textContent(), "1033");
+
+  // Связь пропала: снимок ждёт и считается, когда она вернётся. Лишний расчёт можно удалить.
+  ai.reply = "drop";
+  await gallery.setInputFiles(photo);
+  await status.getByText("Нет связи с ИИ").waitFor();
+  await closeSheet();
+  await sheetsClosed();
+  await jobs.getByText("когда появится связь").waitFor();
+  await jobs.first().tap();
+  await button("Удалить").tap();
+  await sheetsClosed();
+  assert.equal(await jobs.count(), 0);
+  await gallery.setInputFiles(photo);
+  await status.getByText("Нет связи с ИИ").waitFor();
+  await closeSheet();
+  await sheetsClosed();
+  ai.reply = LUNCH;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await meals.nth(2).waitFor();
+  assert.equal(await jobs.count(), 0);
+
+  // Ответ пришёл, пока лист открыт: решает человек. Порции меняют всё блюдо, правка руками начинает отсчёт заново.
+  await gallery.setInputFiles(photo);
+  await items.nth(1).waitFor();
+  await button("½").tap();
+  assert.equal(await total.textContent(), "254 ккал");
+  await button("2").tap();
+  assert.equal(await total.textContent(), "1016 ккал");
+  assert.equal(await field(0, 0).inputValue(), "400");
+  assert.equal(await button("2").getAttribute("aria-pressed"), "true");
+  await shot("4-portion");
+  await button("1").tap();
+  assert.equal(await total.textContent(), "508 ккал", "back to exactly the same numbers");
+  await field(0, 1).fill("300");
+  await button("2").tap();
+  assert.equal(await total.textContent(), "1096 ккал");
+  await closeSheet();
+  await button("Закрыть").last().tap();
+  await sheetsClosed();
+  assert.equal((await remoteFood()).length, 3, "discarded for good");
+  assert.equal(await jobs.count(), 0);
+
+  // Описание словами вместо фото.
+  await button("Вручную").tap();
+  await button("Посчитать").tap();
+  await page.getByText("Напишите, что вы съели").waitFor();
+  await page.getByLabel("Опишите, что съели").fill("курица с рисом, большая тарелка");
+  await shot("4-describe");
+  await noOverflow("describe");
+  await button("Посчитать").tap();
+  await items.nth(1).waitFor();
+  assert.deepEqual(ai.calls.at(-1).body.messages[1].content.map(c => c.type), ["text"]);
+  assert.match(ai.calls.at(-1).body.messages[1].content[0].text, /Description by the person: курица с рисом, большая тарелка/);
+  await page.getByLabel("Название").fill("Плов");
+  await button("Сохранить").tap();
+  await sheetsClosed();
+  assert.equal(await meals.count(), 4);
+
+  // Частые блюда: одно касание записывает, «Отменить» убирает.
+  const chips = page.locator(".fd-quick button");
+  assert.deepEqual(await chips.allTextContents(), ["Курица с рисом508", "Плов508", "Обед у мамы525"], "frequent first, then recent");
+  await chips.first().tap();
+  await page.getByText("Записано: Курица с рисом, 508 ккал").waitFor();
+  assert.equal(await meals.count(), 5);
+  await meals.nth(4).locator("img").waitFor(); // фото переходит в новую запись
+  assert.equal((await remoteFood()).length, 5);
+  await shot("4-quick");
+  await button("Отменить").tap();
+  assert.equal((await remoteFood()).length, 4);
+
+  // Прежние записи дальше не нужны: оставляем одну.
+  for (const n of [4, 3, 2]) {
+    await meals.last().tap();
+    await button("Удалить").tap();
+    await sheetsClosed();
+    assert.equal(await meals.count(), n - 1);
+  }
 
   // Вручную за вчера, без связи с базой: запись остаётся в очереди и уходит при следующем запуске.
   await button("Предыдущий день").tap();
@@ -340,6 +461,164 @@ async function diary(browser) {
   await button("Войти").tap();
   await page.waitForURL("https://fitness.invalid/");
   assert.deepEqual(errors, []);
+}
+
+/** Общий ключ: запрос доступа, панель управления, расчёт через сервер, итоги недели, запуск с иконки. */
+async function sharing(browser) {
+  const me = "tester1", root = "fitnessApp/";
+  const someone = { name: "Мария", email: "maria@example.org", t: Date.now() };
+
+  // Гость без ключа просит доступ. Снимок ждёт и считается сам, когда доступ открыт.
+  const guest = await open(browser, "guest", { server: { config: { service: "openrouter", key: KEYS.openrouter }, calls: [] } });
+  await guest.page.getByText("Подключите ИИ").waitFor();
+  assert.equal(await guest.button("Панель управления").isVisible(), false);
+  await guest.gallery.setInputFiles(guest.photo);
+  await guest.status.getByRole("button", { name: "Попросить доступ" }).tap();
+  await guest.status.getByText("Запрос отправлен").waitFor();
+  await guest.shot("asked");
+  await guest.noOverflow("asked");
+  const asked = await guest.page.evaluate(() => remoteRead("fitnessApp/foodRequests/tester1"));
+  assert.deepEqual([asked.name, asked.email], ["Алексей", "test@example.org"]);
+  assert.equal(guest.ai.server.calls.length, 0);
+  await guest.page.evaluate(() => remoteWrite("fitnessApp", { "foodAccess/tester1": { name: "", email: "x", t: 1 }, "foodRequests/tester1": null }));
+  await guest.items.nth(1).waitFor();
+  await guest.button("Сохранить").tap();
+  await guest.sheetsClosed();
+  assert.equal(guest.ai.calls.length, 0, "the phone never talks to the AI itself");
+  assert.deepEqual(Object.keys(guest.ai.server.calls[0]).sort(), ["hint", "items", "lang", "photo", "run"]);
+  assert.equal(await guest.page.getByText("Подключите ИИ").count(), 0);
+
+  // Настройки: общий ключ стоит сам, но можно перейти на свой и вернуться.
+  await guest.button("Настройки ИИ").tap();
+  assert.equal(await guest.service.inputValue(), "shared");
+  assert.equal(await guest.key.isVisible(), false);
+  await guest.shot("settings");
+  await guest.service.selectOption("google");
+  await guest.key.fill(KEYS.google);
+  await guest.button("Сохранить").tap();
+  await guest.sheetsClosed();
+  await guest.gallery.setInputFiles(guest.photo);
+  await guest.items.nth(1).waitFor();
+  assert.deepEqual([guest.ai.calls.length, guest.ai.server.calls.length], [1, 1]);
+  await guest.button("Сохранить").tap();
+  await guest.sheetsClosed();
+  await guest.button("Настройки ИИ").tap();
+  await guest.service.selectOption("shared");
+  await guest.button("Сохранить").tap();
+  await guest.sheetsClosed();
+
+  // Сбой общего ключа чинит владелец; тот же расчёт повторяется под тем же номером, чтобы не платить дважды.
+  guest.ai.server.fail = "credit";
+  await guest.gallery.setInputFiles(guest.photo);
+  await guest.status.getByText("Напишите владельцу приложения").waitFor();
+  guest.ai.server.fail = "daily";
+  await guest.button("Повторить").tap();
+  await guest.status.getByText("На сегодня расчёты закончились").waitFor();
+  guest.ai.server.fail = null;
+  await guest.button("Повторить").tap();
+  await guest.items.nth(1).waitFor();
+  const runs = guest.ai.server.calls.slice(1).map(c => c.run);
+  assert.equal(runs.length, 3);
+  assert.equal(new Set(runs).size, 1);
+  await guest.closeSheet();
+  await guest.button("Закрыть").last().tap();
+  await guest.sheetsClosed();
+
+  // Доступ закрыли — страница снова просит ключ.
+  await guest.page.evaluate(() => { localStorage.removeItem("fitness:tester1:food:key:google"); remoteWrite("fitnessApp", { "foodAccess/tester1": null }); });
+  await guest.page.getByText("Подключите ИИ").waitFor();
+  assert.deepEqual(guest.errors, []);
+
+  // Владелец: вводит ключ, видит запрос, разрешает и закрывает доступ.
+  const boss = await open(browser, "owner", { server: { admin: true, config: null, calls: [] },
+    remote: { [root + "admins/" + me]: true, [root + "foodRequests/maria1"]: someone } });
+  await boss.page.getByText("значок с людьми").waitFor();
+  await boss.button("Панель управления, новых запросов: 1").tap();
+  await boss.button("Ввести ключ").last().tap();
+  assert.deepEqual(await boss.service.locator("option").allTextContents(), ["OpenRouter", "Google"]);
+  await boss.button("Сохранить").tap();
+  await boss.page.getByText("Вставьте ключ").waitFor();
+  await boss.key.fill("sk-or-test-bad");
+  await boss.button("Сохранить").tap();
+  await boss.page.getByText("Ключ не подошёл").waitFor();
+  await boss.key.fill(KEYS.openrouter);
+  await boss.page.getByLabel("Расчётов в день на человека").fill("12");
+  await boss.shot("key");
+  await boss.noOverflow("shared key");
+  await boss.button("Сохранить").tap();
+  await boss.page.getByText("До 12 расчётов в день").waitFor();
+  assert.equal(await boss.page.evaluate(k => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes(k), KEYS.openrouter), false, "the shared key is not kept on the phone");
+  await boss.page.getByText("maria@example.org").waitFor();
+  await boss.shot("panel");
+  await boss.page.setViewportSize({ width: 320, height: 640 });
+  await boss.noOverflow("panel 320");
+  await boss.shot("panel-320");
+  await boss.page.setViewportSize({ width: 390, height: 844 });
+  await boss.button("Разрешить: maria@example.org").tap();
+  await boss.page.getByText("Новых запросов нет").waitFor();
+  assert.equal((await boss.page.evaluate(() => remoteRead("fitnessApp/foodAccess/maria1"))).email, someone.email);
+  await boss.button("Закрыть: maria@example.org").tap();
+  await boss.button("Отмена").tap();
+  assert.ok(await boss.page.evaluate(() => remoteRead("fitnessApp/foodAccess/maria1")), "nothing happens without a yes");
+  await boss.button("Закрыть: maria@example.org").tap();
+  await boss.page.locator(".sheet-wrap:not(.closing) .primary.danger").tap();
+  await boss.page.getByText("Пока никому, кроме вас").waitFor();
+  await boss.page.evaluate(() => { failWrite = true; remoteWrite("fitnessApp", { "foodRequests/maria1": { name: "", email: "maria@example.org", t: 1 } }); });
+  await boss.button("Отклонить: maria@example.org").tap();
+  await boss.page.getByText("Не получилось").waitFor();
+  await boss.page.evaluate(() => { failWrite = false; });
+  await boss.button("Изменить").tap();
+  assert.match(await boss.key.getAttribute("placeholder"), /good$/);
+  await boss.model.selectOption("google/gemini-4-carbon");
+  await boss.button("Сохранить").tap();
+  await boss.page.getByText("google/gemini-4-carbon").waitFor();
+  assert.equal(boss.ai.server.config.limit, 12);
+  await boss.closeSheet();
+  await boss.sheetsClosed();
+  await boss.gallery.setInputFiles(boss.photo);
+  await boss.items.nth(1).waitFor();
+  await boss.button("Сохранить").tap();
+  await boss.sheetsClosed();
+  assert.deepEqual([boss.ai.calls.length, boss.ai.server.calls.length], [0, 1]);
+  assert.deepEqual(boss.errors, []);
+
+  // Итоги недели.
+  const monday = new Date(); monday.setHours(12, 0, 0, 0); monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7 - 7);
+  const at = i => new Date(monday).setDate(monday.getDate() + i), meta = root + `users/${me}/meta/`;
+  const meal = (i, kcal, p) => ({ id: "food-w" + i, t: at(i), title: "Обед", items: [{ name: "x", grams: 100, kcal, p, f: 1, c: 1 }] });
+  const week = await open(browser, "week", { remote: {
+    ...Object.fromEntries([[0, 1800, 100], [1, 2200, 120], [3, 2600, 80]].map(a => [meta + "food-w" + a[0], meal(...a)])),
+    [meta + "foodGoals"]: { id: "foodGoals", kcal: 2100, p: 110 },
+    [meta + "bodyweight"]: { id: "bodyweight", items: [{ t: at(-3), weight: 81 }, { t: at(2), weight: 80.2 }] },
+    [root + `users/${me}/sessions/s1`]: { id: "s1", status: "done", startedAt: at(1), durationMin: 65 },
+    [root + `users/${me}/sessions/s2`]: { id: "s2", status: "done", startedAt: at(3), durationMin: 55 },
+    [root + `users/${me}/sessions/s3`]: { id: "s3", status: "active", startedAt: at(3) } } });
+  await week.button("Итоги недели").tap();
+  await week.button("Предыдущая неделя").tap();
+  assert.deepEqual(await week.page.locator(".fd-fact strong").allTextContents(), ["2200 ккал", "100 г", "80,2 кг", "2"]);
+  assert.deepEqual(await week.page.locator(".fd-fact small:last-child").allTextContents(), ["цель 2100 ккал", "цель 110 г", "−0,8 кг за неделю", "2 ч"]);
+  await week.shot("week");
+  for (const width of [320, 1280]) { await week.page.setViewportSize({ width, height: 700 }); await week.noOverflow("week " + width); await week.shot("week-" + width); }
+  await week.page.setViewportSize({ width: 390, height: 844 });
+  await week.page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+  await week.shot("week-light");
+  await week.page.locator(".fd-week-day").nth(1).tap();
+  await week.sheetsClosed();
+  assert.equal(await week.page.locator(".fd-kcal strong").textContent(), "2200");
+
+  // Ярлык PWA: одна большая кнопка. Ярлык APK: снимок уже сделан.
+  await week.page.goto("https://fitness.invalid/food.html?shoot");
+  const big = week.page.locator(".fd-shoot-now");
+  await big.waitFor();
+  await week.shot("shortcut");
+  assert.equal(new URL(week.page.url()).search, "", "a reload does not ask again");
+  await Promise.all([week.page.waitForEvent("filechooser"), big.tap()]);
+  await week.page.waitForFunction(() => !history.state?.overlayDepth); // закрытый лист ещё откатывает историю
+  week.ai.native = week.photo.buffer;
+  await week.page.goto("https://fitness.invalid/food.html?photo");
+  await week.status.getByText("нужен ключ ИИ").waitFor();
+  assert.equal(await week.page.locator(".fd-photo").isVisible(), true);
+  assert.deepEqual(week.errors, []);
 }
 
 /** Один сервис на своей странице: свой ключ, свой запрос, своя цена, понятные ошибки. */
@@ -497,8 +776,10 @@ async function connection(browser, name) {
 (async () => {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
-    const parts = await Promise.allSettled([diary(browser), ...Object.keys(KEYS).map(name => connection(browser, name))]);
+    // node tests/food.browser.cjs diary — только один сценарий
+    const only = process.argv[2], scenarios = { diary, sharing, ...Object.fromEntries(Object.keys(KEYS).map(name => [name, b => connection(b, name)])) };
+    const parts = await Promise.allSettled(Object.entries(scenarios).filter(([name]) => !only || name === only).map(([, run]) => run(browser)));
     for (const p of parts) if (p.status === "rejected") { console.error(p.reason); process.exitCode = 1; }
-    if (!process.exitCode) console.log("Chrome: food diary, photo, correction, offline queue, OpenRouter, Google and Claude passed");
+    if (!process.exitCode) console.log("Chrome: food diary, photo, text, background counting, shared key, week, shortcuts, OpenRouter, Google and Claude passed");
   } finally { await browser.close(); }
 })();

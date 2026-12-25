@@ -295,6 +295,11 @@ function buildNav() {
     settingsBtn.setAttribute("aria-label", t("app.settingsAria"));
     settingsBtn.setAttribute("title", t("app.settingsAria"));
   }
+  const foodBtn = document.getElementById("food-btn");
+  if (foodBtn) {
+    foodBtn.setAttribute("aria-label", t("app.foodAria"));
+    foodBtn.setAttribute("title", t("app.foodAria"));
+  }
 }
 
 export function openCommandPalette() {

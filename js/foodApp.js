@@ -1,34 +1,35 @@
-// Тестовая страница «Еда» (food.html): фото → калории и БЖУ от ИИ → правка → дневник по дням.
-// Живёт отдельно от основного приложения и читает из базы только раздел meta.
-import { h, clear, icon, iconBtn, sheet, toast, showUndoSnackbar, confirmDialog, haptic, parseNum, fmtNum, fmtShortDate } from "./ui.js";
+// Тестовая страница «Еда» (food.html): экран дня, частые блюда, цель и запуск.
+// Живёт отдельно от основного приложения; из его данных читает meta, а для итогов недели ещё и тренировки.
+import { h, clear, icon, iconBtn, sheet, toast, showUndoSnackbar, haptic, fmtNum, fmtShortDate } from "./ui.js";
 import { waitForInitialAuth, onAuthChange } from "./auth.js";
 import { activateUserSession, uid } from "./store.js";
-import { watchCollection, saveDoc, removeDoc, flushOfflineQueue, lsGetUser, lsSetUser, storageWarning } from "./db.js";
+import { watchCollection, saveDoc, removeDoc, flushOfflineQueue } from "./db.js";
 import { getLang } from "./i18n.js";
-import { FOOD_PREFIX, GOALS_ID, NUTRIENTS, cleanItem, isEmptyItem, scaleItem, totals, readMeal, isSameDay, addDays, mealsOfDay } from "./food.js";
-import { SERVICES, findService, serviceOfKey, checkKey, estimateMeal } from "./foodAi.js";
-import { preparePhoto, savePhoto, loadPhoto, prunePhotos } from "./foodPhotos.js";
+import { FOOD_PREFIX, GOALS_ID, NUTRIENTS, cleanItem, totals, readMeal, isSameDay, addDays, mealsOfDay, frequentMeals } from "./food.js";
+import { savePhoto, loadPhoto, prunePhotos } from "./foodPhotos.js";
+import { access, expectShared, loadStatus, onAccess, watchAccess } from "./foodServer.js";
+import { canCount } from "./foodKeys.js";
+import { isRunning, pendingJobs, resumeJobs, startJobs } from "./foodJobs.js";
+import { keyActions, onSettingsChange, openAiSettings } from "./foodSettings.js";
+import { macros, numberField, openMeal } from "./foodMeal.js";
+import { openAdmin } from "./foodAdmin.js";
+import { openWeek } from "./foodWeek.js";
 import { foodStrings } from "./foodStrings.js";
 
 const view = document.getElementById("view");
 const bar = document.getElementById("food-bar");
+const head = document.getElementById("food-head");
 
 let S = foodStrings();
 let owner = null;
 let meals = [];
 let goals = {};
+let weights = [];
 let loaded = false;
 let synced = false; // цели известны точно: ответила база или они есть в копии на устройстве
 let day = null; // null — сегодня, поэтому страница, открытая с вечера, утром покажет новый день
 
 const currentDay = () => day ?? Date.now();
-// Ключ и модель запоминаются отдельно для каждого сервиса.
-const keySlot = service => "food:key:" + service.id;
-const modelSlot = service => "food:model:" + service.id;
-const aiService = () => findService(lsGetUser(owner, "food:service"));
-const aiKey = (service = aiService()) => lsGetUser(owner, keySlot(service)) || "";
-const aiModel = (service = aiService()) => lsGetUser(owner, modelSlot(service)) || service.models[0].id;
-const macros = sum => `${S.P} ${fmtNum(sum.p)} · ${S.F} ${fmtNum(sum.f)} · ${S.C} ${fmtNum(sum.c)}`;
 
 /* ---------- Миниатюры ---------- */
 const thumbs = new Map(); // id → Promise<url | null>
@@ -40,22 +41,26 @@ function thumbImage(id, cls) {
   return img;
 }
 
+function keepThumb(id, blob) {
+  thumbs.set(id, Promise.resolve(URL.createObjectURL(blob)));
+  savePhoto(owner, id, blob).catch(e => console.warn("food photo:", e));
+}
+
 /* ---------- Экран дня ---------- */
 function dayTitle() {
   if (day === null) return S.today;
   return isSameDay(day, addDays(Date.now(), -1)) ? S.yesterday : fmtShortDate(day);
 }
 
-function moveDay(step) {
-  const next = addDays(currentDay(), step);
-  day = isSameDay(next, Date.now()) || next > Date.now() ? null : next;
+function showDay(t) {
+  day = isSameDay(t, Date.now()) || t > Date.now() ? null : t;
   render();
 }
 
 function dayNav() {
-  const next = iconBtn("chevronRight", S.nextDay, () => moveDay(1));
+  const next = iconBtn("chevronRight", S.nextDay, () => showDay(addDays(currentDay(), 1)));
   next.disabled = day === null;
-  return h("div", { class: "fd-days" }, iconBtn("chevronLeft", S.prevDay, () => moveDay(-1)),
+  return h("div", { class: "fd-days" }, iconBtn("chevronLeft", S.prevDay, () => showDay(addDays(currentDay(), -1))),
     h("h2", { "aria-live": "polite" }, dayTitle()), next);
 }
 
@@ -68,6 +73,8 @@ function summary(sum) {
     h("small", {}, label),
     h("strong", {}, fmtNum(sum[key]), h("small", {}, goals[key] ? ` / ${fmtNum(goals[key])} ${S.g}` : ` ${S.g}`)),
     goals[key] ? meter(sum[key], goals[key]) : null);
+  // Из итогов недели открывается полдень выбранного дня: добавленная там еда получит обычное время.
+  const week = () => openWeek(() => ({ meals, weights, goals }), t => showDay(t + 432e5));
   return h("section", { class: "panel fd-summary" },
     h("div", { class: "fd-kcal" },
       h("strong", {}, String(sum.kcal)),
@@ -75,44 +82,96 @@ function summary(sum) {
     goals.kcal ? meter(sum.kcal, goals.kcal) : null,
     goals.kcal ? h("p", { class: "small muted" }, diff > 0 ? S.left(diff) : diff < 0 ? S.over(-diff) : S.exact) : null,
     h("div", { class: "fd-macros" }, macro("p", S.protein), macro("f", S.fat), macro("c", S.carbs)),
-    h("button", { class: "btn small", type: "button", onclick: openGoals }, NUTRIENTS.some(k => goals[k]) ? S.editGoal : S.setGoal));
+    h("div", { class: "fd-pair" },
+      h("button", { class: "btn small", type: "button", onclick: openGoals }, NUTRIENTS.some(k => goals[k]) ? S.editGoal : S.setGoal),
+      h("button", { class: "btn small", type: "button", onclick: week }, icon("week", 18), S.weekTitle)));
 }
+
+const clock = t => new Date(t).toLocaleTimeString(getLang(), { hour: "2-digit", minute: "2-digit" });
 
 function mealRow(meal) {
   const sum = totals(meal.items);
-  const time = new Date(meal.t).toLocaleTimeString(getLang(), { hour: "2-digit", minute: "2-digit" });
-  return h("button", { class: "list-item fd-meal", type: "button", onclick: () => openMeal({ meal }) },
-    h("span", { class: "fd-thumb" }, icon("list", 20), thumbImage(meal.id, "")),
-    h("span", { class: "grow" }, h("strong", {}, meal.title || S.untitled), h("small", { class: "muted" }, `${time} · ${macros(sum)}`)),
+  return h("button", { class: "list-item fd-meal", type: "button", onclick: () => openMeal({ meal }, app) },
+    h("span", { class: "fd-thumb" }, icon("food", 20), thumbImage(meal.id, "")),
+    h("span", { class: "grow" }, h("strong", {}, meal.title || S.untitled), h("small", { class: "muted" }, `${clock(meal.t)} · ${macros(S, sum)}`)),
     h("span", { class: "fd-row-kcal" }, h("strong", {}, String(sum.kcal)), h("small", { class: "muted" }, S.kcal)));
+}
+
+/** Расчёт, который ещё не стал записью: идёт, ждёт сеть или ключ, не удался. */
+function jobRow(job) {
+  const code = job.error?.code;
+  const text = isRunning(job) ? S.jobRunning : job.answer ? S.jobNotFood : code === "nokey" ? S.jobNoKey : ["network", "timeout", "busy", "limit"].includes(code) ? S.jobWaits : S.jobFailed;
+  return h("button", { class: "list-item fd-meal fd-job", type: "button", onclick: () => openMeal({ job }, app) },
+    h("span", { class: "fd-thumb" + (isRunning(job) ? " busy" : "") }, icon(isRunning(job) ? "refresh" : "food", 20), isRunning(job) ? null : thumbImage(job.id, "")),
+    h("span", { class: "grow" }, h("strong", {}, job.title || job.hint || S.untitled), h("small", { class: "muted" }, `${clock(job.t)} · ${text}`)),
+    icon("chevronRight", 18));
 }
 
 function render() {
   clear(view);
   if (!loaded) { view.append(h("p", { class: "empty" }, S.loading)); return; }
-  const list = mealsOfDay(meals, currentDay());
+  const list = mealsOfDay(meals, currentDay()), jobs = mealsOfDay(pendingJobs(), currentDay());
   view.append(dayNav(), summary(totals(list.flatMap(m => m.items))));
-  if (!aiKey()) {
-    view.append(h("section", { class: "panel" }, h("h3", {}, S.connectTitle), h("p", { class: "small muted" }, S.connectText),
-      h("button", { class: "btn primary", type: "button", onclick: () => openAiSettings() }, S.connectBtn)));
+  if (!canCount() && !expectShared()) {
+    view.append(h("section", { class: "panel" }, h("h3", {}, S.connectTitle),
+      h("p", { class: "small muted" }, access.admin ? S.connectAdmin : S.connectText), keyActions()));
   }
-  view.append(list.length ? h("div", { class: "fd-list" }, list.map(mealRow))
+  view.append(list.length || jobs.length ? h("div", { class: "fd-list" }, list.map(mealRow), jobs.map(jobRow))
     : h("div", { class: "empty" }, h("strong", {}, S.empty), h("p", { class: "small" }, S.emptyHint)));
+  paintQuick();
 }
+
+/* ---------- Шапка ---------- */
+const adminBtn = iconBtn("people", S.adminTitle, () => openAdmin(), "fd-admin-btn");
 
 function buildChrome() {
   document.title = S.page;
-  document.getElementById("food-head").append(
+  head.append(
     h("a", { class: "btn icon", href: "./", "aria-label": S.back, title: S.back,
       onclick: e => { e.preventDefault(); location.replace("./"); } }, icon("arrowLeft")),
     h("h1", {}, S.page, " ", h("span", { class: "fd-beta" }, S.beta)));
 }
 
+function paintAdmin() {
+  const waiting = access.requests.length, label = waiting ? S.adminWaiting(waiting) : S.adminTitle;
+  adminBtn.hidden = !access.admin;
+  adminBtn.classList.toggle("has-news", waiting > 0);
+  adminBtn.setAttribute("aria-label", label);
+  adminBtn.title = label;
+}
+
+/* ---------- Нижняя панель ---------- */
 /** Камера или галерея не открылись: старая версия Android-приложения или запрещённый доступ. */
 function explainPicker() {
   const inApp = /; wv\)/.test(navigator.userAgent);
   const sh = sheet(h("div", { class: "stack" }, h("p", {}, inApp ? S.pickerApp : S.pickerBrowser),
-    h("button", { class: "btn primary", type: "button", onclick: () => { sh.close(); openMeal({}); } }, S.manualLong)), { title: S.pickerTitle });
+    h("button", { class: "btn primary", type: "button", onclick: () => { sh.close(); openMeal({}, app); } }, S.manualLong)), { title: S.pickerTitle });
+}
+
+const quick = h("div", { class: "fd-quick", role: "group", hidden: true });
+let quickShown = "";
+let shoot = () => {};
+
+/** Частые блюда. Перерисовка только при изменении списка, чтобы не сбивать прокрутку. */
+function paintQuick() {
+  const list = frequentMeals(meals, Date.now()), key = JSON.stringify(list.map(m => [m.id, m.title, m.items]));
+  if (key === quickShown) return;
+  quickShown = key;
+  quick.hidden = !list.length;
+  quick.setAttribute("aria-label", S.frequent);
+  clear(quick).append(...list.map(meal => {
+    const { kcal } = totals(meal.items);
+    return h("button", { class: "btn small", type: "button", "aria-label": S.repeatLabel(meal.title, kcal), onclick: () => repeatMeal(meal) },
+      icon("plus", 16), h("span", {}, meal.title), h("small", {}, String(kcal)));
+  }));
+}
+
+function repeatMeal(meal) {
+  const copy = { ...meal, id: FOOD_PREFIX + uid(), t: currentDay(), comment: "", model: "", aiKcal: null, items: meal.items.map(cleanItem) };
+  loadPhoto(owner, meal.id).then(blob => { if (blob && meals.some(m => m.id === copy.id)) { keepThumb(copy.id, blob); render(); } }).catch(() => {});
+  storeMeal(copy);
+  haptic("success");
+  showUndoSnackbar(S.repeated(copy.title, totals(copy.items).kcal), S.undo, () => dropMeal(copy.id));
 }
 
 function buildBar() {
@@ -123,18 +182,42 @@ function buildBar() {
     input.addEventListener("change", () => {
       const file = input.files[0];
       input.value = ""; // тот же снимок можно выбрать ещё раз
-      if (file) openMeal({ file });
+      if (file) openMeal({ file }, app);
     });
     return input;
   };
   const camera = picker(true), gallery = picker(false);
   const open = input => () => { opened = performance.now(); input.click(); };
+  shoot = open(camera);
   const side = (name, label, onclick) => h("button", { class: "btn fd-side", type: "button", onclick }, icon(name, 20), h("span", {}, label));
-  bar.append(camera, gallery,
-    h("button", { class: "btn primary fd-shoot", type: "button", onclick: open(camera) }, icon("camera", 22), S.takePhoto),
-    side("image", S.gallery, open(gallery)), side("pencil", S.manual, () => openMeal({})));
+  bar.append(quick, camera, gallery,
+    h("button", { class: "btn primary fd-shoot", type: "button", onclick: shoot }, icon("camera", 22), S.takePhoto),
+    side("image", S.gallery, open(gallery)), side("pencil", S.manual, () => openMeal({}, app)));
   bar.hidden = false;
-  document.getElementById("food-head").append(iconBtn("gear", S.aiTitle, () => openAiSettings()));
+  new ResizeObserver(() => document.documentElement.style.setProperty("--fd-bar", bar.offsetHeight + "px")).observe(bar);
+  adminBtn.hidden = true;
+  head.append(adminBtn, iconBtn("gear", S.aiTitle, () => openAiSettings()));
+}
+
+/* ---------- Запуск с иконки ---------- */
+/**
+ * ?photo — Android-приложение уже сняло еду и отдаёт снимок по адресу native-photo.jpg.
+ * ?shoot — ярлык PWA: браузер не разрешает открыть камеру без нажатия, поэтому показываем одну большую кнопку.
+ */
+async function openFromShortcut() {
+  const query = new URLSearchParams(location.search);
+  if (!query.has("photo") && !query.has("shoot")) return;
+  history.replaceState(history.state, "", location.pathname);
+  if (query.has("photo")) {
+    try {
+      const res = await fetch("native-photo.jpg", { cache: "no-store" });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      openMeal({ file: await res.blob() }, app);
+    } catch (e) { console.warn("food photo from the app:", e); toast(S.errors.photo); }
+    return;
+  }
+  const sh = sheet(h("button", { class: "btn primary fd-shoot-now", type: "button", onclick: () => { sh.close(); shoot(); } }, icon("camera", 56), S.takePhoto),
+    { title: S.newMeal, full: true });
 }
 
 /* ---------- Запись в дневник ---------- */
@@ -144,197 +227,28 @@ function storeMeal(meal) {
   render();
 }
 
-function deleteMeal(meal) {
-  meals = meals.filter(m => m.id !== meal.id);
-  removeDoc("meta", meal.id).catch(e => console.error("remove meal", e));
+function dropMeal(id) {
+  meals = meals.filter(m => m.id !== id);
+  removeDoc("meta", id).catch(e => console.error("remove meal", e));
   render();
+}
+
+function deleteMeal(meal) {
+  dropMeal(meal.id);
   // Миниатюру уберёт prunePhotos при следующем запуске: до этого удаление можно отменить.
   showUndoSnackbar(S.removed, S.undo, () => storeMeal(meal));
 }
 
-/* ---------- Приём пищи: новый по фото, новый вручную или уже записанный ---------- */
-function numberField(label, value, onInput) {
-  const input = h("input", { type: "text", inputmode: "decimal", autocomplete: "off", placeholder: "0", value: value ? fmtNum(value) : "" });
-  // Как в подходах тренировки: выделяем сразу и ещё раз после касания, но набор отменяет второе выделение.
-  let timer = null;
-  input.addEventListener("focus", () => { input.select(); clearTimeout(timer); timer = setTimeout(() => input.select(), 0); });
-  input.addEventListener("input", () => { clearTimeout(timer); onInput(Math.max(0, parseNum(input.value) ?? 0)); });
-  return { input, set: v => { input.value = v ? fmtNum(v) : ""; }, el: h("label", { class: "field mini" }, h("span", {}, label), input) };
+/** Лист закрыли раньше, чем пришёл ответ: записываем сами и говорим об этом. */
+function storeCounted({ id, t, title, answer }) {
+  if (meals.some(m => m.id === id)) return; // уже сохранено руками, а расчёт не успел удалиться
+  const items = answer.items.map(cleanItem), { kcal } = totals(items);
+  const meal = { id, t, title: title || answer.title, comment: answer.comment, model: answer.model, aiKcal: kcal, items };
+  storeMeal(meal);
+  toast(S.counted(meal.title || S.untitled, kcal));
 }
 
-function openMeal({ meal = null, file = null }) {
-  const isNew = !meal;
-  const draft = meal ? { ...meal, items: meal.items.map(it => ({ ...it })) }
-    : { id: FOOD_PREFIX + uid(), t: currentDay(), title: "", comment: "", model: "", aiKcal: null, items: [] };
-  let photo = null, busy = false, error = null, cost = null, notFood = false, renamed = false, controller = null, sh = null;
-
-  const image = file ? h("img", { class: "fd-photo", alt: S.photoAlt, hidden: true }) : thumbImage(draft.id, "fd-photo");
-  const status = h("div", { class: "fd-status", role: "status" });
-  const titleInput = h("input", { type: "text", maxlength: 80, autocomplete: "off", placeholder: S.untitled });
-  titleInput.addEventListener("input", () => { draft.title = titleInput.value; renamed = !!draft.title.trim(); });
-  const itemsBox = h("div", { class: "fd-items" });
-  const scaleHint = h("p", { class: "small muted" }, S.scaleHint);
-  const totalLine = h("p", { class: "fd-total" });
-  const hintInput = h("input", { type: "text", maxlength: 300, autocomplete: "off", placeholder: S.hintPlaceholder });
-  const recalcBtn = h("button", { class: "btn", type: "button", onclick: () => analyze() }, icon("refresh", 18), S.recalc);
-  const refine = h("div", { class: "fd-refine", hidden: true }, h("label", { class: "field" }, h("span", {}, S.hintLabel), hintInput), recalcBtn);
-  const saveBtn = h("button", { class: "btn primary grow", type: "button", onclick: save }, S.save);
-  const actions = h("div", { class: "row gap" },
-    isNew ? null : h("button", { class: "btn danger-ghost", type: "button", onclick: () => { sh.close(); deleteMeal(meal); } }, S.remove), saveBtn);
-  const form = h("div", { class: "stack" },
-    h("label", { class: "field" }, h("span", {}, S.titleLabel), titleInput),
-    itemsBox, scaleHint,
-    h("button", { class: "btn", type: "button", onclick: () => {
-      draft.items.push(cleanItem({}));
-      paintItems();
-      itemsBox.lastElementChild.querySelector("input").focus();
-    } }, icon("plus", 18), S.addItem),
-    totalLine);
-
-  const filledItems = () => draft.items.map(cleanItem).filter(it => !isEmptyItem(it));
-  const snapshot = () => JSON.stringify([draft.title, filledItems()]);
-
-  function paintTotal() {
-    const sum = totals(draft.items);
-    clear(totalLine).append(h("span", {}, S.total), h("strong", {}, `${sum.kcal} ${S.kcal}`), h("small", { class: "muted" }, macros(sum)));
-  }
-
-  function itemCard(item) {
-    let base = { ...item };
-    const name = h("input", { type: "text", maxlength: 80, autocomplete: "off", value: item.name, placeholder: S.itemName, "aria-label": S.itemName });
-    name.addEventListener("input", () => { item.name = name.value; });
-    const fields = {};
-    const nutrient = (key, label) => fields[key] = numberField(label, item[key], v => {
-      item[key] = v;
-      base = { ...item };
-      paintTotal();
-    });
-    fields.grams = numberField(`${S.weight}, ${S.g}`, item.grams, v => {
-      const scaled = scaleItem(base, v);
-      for (const k of NUTRIENTS) { item[k] = scaled[k]; fields[k].set(scaled[k]); }
-      item.grams = v;
-      paintTotal();
-    });
-    nutrient("kcal", S.kcal); nutrient("p", S.P); nutrient("f", S.F); nutrient("c", S.C);
-    return h("div", { class: "fd-item" },
-      h("div", { class: "row gap" }, name, iconBtn("trash", S.removeItem, () => {
-        draft.items.splice(draft.items.indexOf(item), 1);
-        paintItems();
-      })),
-      h("div", { class: "fd-fields" }, ["grams", ...NUTRIENTS].map(k => fields[k].el)));
-  }
-
-  function paintItems() {
-    clear(itemsBox).append(...draft.items.map(itemCard));
-    scaleHint.hidden = !draft.items.length;
-    paintTotal();
-  }
-
-  function paintStatus() {
-    const lines = [];
-    if (busy) lines.push(h("p", { class: "fd-busy" }, icon("refresh", 18), draft.items.length ? S.recalculating : S.thinking));
-    else if (error?.code === "nokey") lines.push(h("p", {}, S.needKey),
-      h("button", { class: "btn primary", type: "button", onclick: () => openAiSettings(analyze) }, S.connectBtn));
-    else if (error) {
-      const button = (label, onclick) => h("button", { class: "btn small", type: "button", onclick }, label);
-      lines.push(h("p", { class: "fd-error" }, S.errors[error.code] || S.errors.request),
-        error.detail ? h("p", { class: "small muted" }, error.detail) : null,
-        photo ? h("div", { class: "row gap" }, button(S.retry, analyze),
-          ["key", "denied", "model", "credit"].includes(error.code) ? button(S.aiTitle, () => openAiSettings(analyze)) : null) : null);
-    } else {
-      if (notFood) lines.push(h("p", {}, S.notFood));
-      else if (draft.comment) lines.push(h("p", {}, draft.comment));
-      const sum = totals(draft.items).kcal;
-      const facts = [draft.aiKcal !== null && !notFood && (!isNew || draft.aiKcal !== sum) ? S.aiSaid(draft.aiKcal) : "",
-        cost !== null ? S.cost(draft.model, fmtNum(cost < 0.01 ? cost.toFixed(4) : cost.toFixed(3))) : ""].filter(Boolean);
-      if (facts.length) lines.push(h("p", { class: "small muted" }, facts.join(". ")));
-    }
-    clear(status).append(...lines.filter(Boolean));
-    status.hidden = !status.childElementCount;
-    // Пока первого ответа нет, править нечего. При пересчёте форма остаётся видна, но не меняется.
-    form.hidden = actions.hidden = busy && !draft.items.length;
-    form.inert = busy;
-    refine.hidden = !photo || form.hidden;
-    recalcBtn.disabled = hintInput.disabled = saveBtn.disabled = busy;
-  }
-
-  async function analyze() {
-    if (busy || sh.closed) return;
-    if (!aiKey()) { error = { code: "nokey" }; paintStatus(); return; }
-    const mine = controller = new AbortController();
-    busy = true; error = null;
-    paintStatus();
-    try {
-      const answer = await estimateMeal({ serviceId: aiService().id, key: aiKey(), modelId: aiModel(), base64: photo.base64, hint: hintInput.value.trim(),
-        items: filledItems(), lang: getLang(), signal: mine.signal });
-      if (sh.closed) return;
-      notFood = !answer.isFood;
-      cost = answer.cost;
-      draft.comment = answer.comment;
-      draft.model = answer.model;
-      if (answer.isFood) {
-        draft.items = answer.items;
-        if (!renamed) draft.title = answer.title || draft.title;
-        draft.aiKcal = totals(answer.items).kcal;
-        titleInput.value = draft.title;
-        hintInput.value = "";
-        haptic("success");
-      }
-      paintItems();
-    } catch (e) {
-      if (sh.closed || e.code === "aborted") return;
-      console.warn("food ai:", e);
-      error = e.code ? e : { code: "request", detail: String(e?.message || "") };
-      haptic("error");
-    } finally {
-      busy = false;
-      if (!sh.closed) paintStatus();
-    }
-  }
-
-  function save() {
-    const items = filledItems();
-    if (!items.length) { haptic("error"); toast(S.needItem); return; }
-    const title = draft.title.trim() || items.map(it => it.name).filter(Boolean).slice(0, 3).join(", ").slice(0, 80);
-    if (photo) {
-      thumbs.set(draft.id, Promise.resolve(URL.createObjectURL(photo.thumb)));
-      savePhoto(owner, draft.id, photo.thumb).catch(e => console.warn("food photo:", e));
-    }
-    storeMeal({ ...draft, title, items });
-    haptic("success");
-    toast(storageWarning() ? S.storageFull : navigator.onLine ? S.saved : S.savedOffline);
-    sh.close();
-  }
-
-  const initial = snapshot();
-  sh = sheet(h("div", { class: "stack fd-sheet" }, image, status, form, refine, actions), {
-    title: isNew ? S.newMeal : S.meal, full: true,
-    beforeClose: () => snapshot() === initial || confirmDialog(S.discard, { ok: S.discardOk }),
-    onClose: () => controller?.abort()
-  });
-  titleInput.value = draft.title;
-  if (isNew && !file) draft.items.push(cleanItem({}));
-  paintItems();
-  paintStatus();
-
-  if (file) {
-    busy = true;
-    paintStatus();
-    preparePhoto(file).then(ready => {
-      if (sh.closed) return;
-      photo = ready;
-      image.src = `data:image/jpeg;base64,${ready.base64}`;
-      image.hidden = false;
-      busy = false;
-      return analyze();
-    }, () => {
-      if (sh.closed) return;
-      busy = false;
-      error = { code: "photo" };
-      paintStatus();
-    });
-  }
-}
+const app = { day: currentDay, save: storeMeal, remove: deleteMeal, thumb: thumbImage, keepThumb };
 
 /* ---------- Цель на день ---------- */
 function openGoals() {
@@ -355,106 +269,23 @@ function openGoals() {
     h("button", { class: "btn primary", type: "submit" }, S.save)), { title: S.goalTitle });
 }
 
-/* ---------- Сервис, ключ и модель ---------- */
-const priceLabel = model => (model.price ? `: ${model.price.map(p => fmtNum(Number(p.toFixed(2)))).join(" / ")} $` : "");
-
-/** onSaved — продолжить расчёт, из-за которого открыли настройки. */
-function openAiSettings(onSaved) {
-  let service = aiService();
-  const serviceSelect = h("select", {}, SERVICES.map(s => h("option", { value: s.id }, s.name)));
-  const keyLabel = h("span", {});
-  const input = h("input", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
-  const help = h("p", { class: "small muted" });
-  const model = h("select", {});
-  const message = h("p", { class: "fd-error", role: "alert", hidden: true });
-  const submit = h("button", { class: "btn primary", type: "submit" }, S.save);
-  const removeBtn = h("button", { class: "btn danger-ghost", type: "button", onclick: () => {
-    lsSetUser(owner, keySlot(service), "");
-    toast(S.keyRemoved);
-    sh.close();
-    render();
-  } }, S.removeKey);
-  const privacy = h("p", { class: "small muted" });
-  const fail = (text, detail) => { message.textContent = [text, detail].filter(Boolean).join(" "); message.hidden = false; };
-
-  function paintModels(chosen, all = []) {
-    const top = service.models.map(m => all.find(a => a.id === m.id) || m); // в живом списке цены свежее
-    const rest = all.filter(a => !top.some(m => m.id === a.id));
-    if (![...top, ...rest].some(m => m.id === chosen)) top.push({ id: chosen, name: chosen });
-    const options = list => list.map(m => h("option", { value: m.id }, m.name + priceLabel(m)));
-    clear(model).append(...(rest.length
-      ? [h("optgroup", { label: S.modelsTop }, options(top)), h("optgroup", { label: S.modelsAll }, options(rest))] : options(top)));
-    model.value = chosen;
-  }
-
-  function paint() {
-    const saved = aiKey(service), mine = service;
-    serviceSelect.value = service.id;
-    keyLabel.textContent = S.keyLabel(service.name);
-    input.placeholder = saved ? S.keySaved(saved.slice(-4)) : service.sample;
-    clear(help).append(S.keyHelp[service.id], " ", h("a", { href: service.keysPage, target: "_blank", rel: "noopener noreferrer" }, S.keyLink));
-    privacy.textContent = `${S.keyPrivacy} ${S.photoPrivacy[service.id]}`;
-    removeBtn.hidden = !saved;
-    message.hidden = true;
-    paintModels(aiModel(service));
-    // Без сети остаётся короткий список: выбрать модель всё равно можно.
-    service.loadModels?.().then(all => { if (service === mine && !sh.closed) paintModels(model.value, all); }).catch(() => {});
-  }
-
-  serviceSelect.addEventListener("change", () => { service = findService(serviceSelect.value); input.value = ""; paint(); });
-  input.addEventListener("input", () => {
-    const found = serviceOfKey(input.value.trim());
-    if (found && found !== service) { service = found; paint(); } // вставили ключ другого сервиса
-  });
-
-  const sh = sheet(h("form", { class: "stack", onsubmit: async e => {
-    e.preventDefault();
-    message.hidden = true;
-    const key = input.value.trim(), target = service, modelId = model.value;
-    if (!key && !aiKey(target)) { fail(S.keyEmpty); return; }
-    if (key) {
-      const locked = [submit, input, serviceSelect, model];
-      for (const el of locked) el.disabled = true;
-      submit.textContent = S.checking;
-      try { await checkKey(target.id, key, modelId); }
-      catch (err) { haptic("error"); fail(S.errors[err.code] || S.errors.request, err.detail); return; }
-      finally { for (const el of locked) el.disabled = false; submit.textContent = S.save; }
-      if (sh.closed) return;
-      lsSetUser(owner, keySlot(target), key);
-      if (aiKey(target) !== key) { haptic("error"); fail(S.keyNotStored); return; }
-    }
-    lsSetUser(owner, modelSlot(target), modelId);
-    lsSetUser(owner, "food:service", target.id);
-    haptic("success");
-    toast(key ? S.keyOk : S.saved);
-    sh.close();
-    render();
-    onSaved?.();
-  } },
-    h("label", { class: "field" }, h("span", {}, S.serviceLabel), serviceSelect),
-    h("label", { class: "field" }, keyLabel, input), help,
-    h("label", { class: "field" }, h("span", {}, S.modelLabel), model),
-    h("p", { class: "small muted" }, S.modelHint),
-    message, submit, removeBtn, privacy), { title: S.aiTitle });
-  paint();
-}
-
 /* ---------- Запуск ---------- */
 function showMessage(text, label, onclick) {
   clear(view).append(h("div", { class: "empty stack" }, h("p", {}, text), h("button", { class: "btn primary", type: "button", onclick }, label)));
 }
 
-function watchDiary() {
+function watchDiary(jobsReady) {
   let shown = "", pruned = false;
   watchCollection("meta", (docs, fromCache) => {
     meals = docs.map(readMeal).filter(Boolean);
     const saved = docs.find(d => d.id === GOALS_ID) || {};
     goals = Object.fromEntries(NUTRIENTS.map(k => [k, Number(saved[k]) || 0]));
+    weights = Object.values(docs.find(d => d.id === "bodyweight")?.items || {});
     loaded = true;
     synced ||= !fromCache || !!saved.id;
     if (!fromCache && !pruned) {
       pruned = true;
-      prunePhotos(owner, new Set(meals.map(m => m.id))).catch(() => {});
+      jobsReady.then(() => prunePhotos(owner, new Set([...meals, ...pendingJobs()].map(m => m.id)))).catch(() => {});
     }
     const data = JSON.stringify([meals, goals]);
     if (data !== shown) { shown = data; render(); }
@@ -471,13 +302,26 @@ function start(user) {
   activateUserSession(user);
   if (S !== foodStrings()) { // язык аккаунта отличается от языка устройства
     S = foodStrings();
-    clear(document.getElementById("food-head"));
+    clear(head);
     buildChrome();
   }
   buildBar();
   flushOfflineQueue();
-  watchDiary();
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && loaded) render(); });
+  onSettingsChange(() => { render(); resumeJobs(); });
+  onAccess(() => {
+    paintAdmin();
+    if (!loaded) return;
+    render();
+    resumeJobs(); // доступ могли открыть, пока снимок ждал ключа
+  });
+  watchAccess(user);
+  watchDiary(startJobs(owner, { done: storeCounted, change: () => { if (loaded) render(); } }));
+  openFromShortcut();
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !loaded) return;
+    render();
+    if (!access.server) loadStatus().catch(() => {});
+  });
 }
 
 async function boot() {

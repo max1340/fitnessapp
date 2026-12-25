@@ -44,7 +44,8 @@ export function haptic(type = "light") {
   if (state.settings && state.settings.vibration === false) return;
   lastHapticTs = performance.now();
   const pattern = typeof type === "string" ? (HAPTIC_PATTERNS[type] || HAPTIC_PATTERNS.light) : type;
-  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+  // Пока экрана не коснулись, браузер вибрацию запрещает и пишет ошибку в консоль.
+  if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function" && navigator.userActivation?.hasBeenActive !== false) {
     try { navigator.vibrate(pattern); } catch { /* ignore */ }
   } else {
     triggerIosTaptic();
@@ -152,6 +153,9 @@ const ICONS = {
   chevronRight: "M9 18l6-6-6-6",
   chevronLeft: "M15 18l-6-6 6-6",
   refresh: "M21 2v6h-6M3 12a9 9 0 0115.36-6.36L21 8M3 22v-6h6M21 12a9 9 0 01-15.36 6.36L3 16",
+  food: "M7 3v18M4 3v5a3 3 0 006 0V3M17 21v-7h-3V8c0-3 1.5-5 3-5z",
+  people: "M9 11a4 4 0 100-8 4 4 0 000 8zM2 21v-2a4 4 0 014-4h6a4 4 0 014 4v2M16 3.1a4 4 0 010 7.8M22 21v-2a4 4 0 00-3-3.9",
+  week: "M4 20h16M7 20v-6M12 20V6M17 20v-9",
   camera: "M4 8h3.5L9 5h6l1.5 3H20a1 1 0 011 1v10a1 1 0 01-1 1H4a1 1 0 01-1-1V9a1 1 0 011-1zM12 17a3.5 3.5 0 100-7 3.5 3.5 0 000 7z",
   image: "M5 4h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1zM4 16l4.5-4.5 4 4L15 13l5 5M15.5 8.5h.01"
 };

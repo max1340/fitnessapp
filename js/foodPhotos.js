@@ -1,5 +1,5 @@
-// Фото еды: уменьшение перед отправкой и миниатюры для дневника. Миниатюры лежат только на этом
-// устройстве (IndexedDB): в облаке и в localStorage они быстро съели бы место тренировок.
+// Фото еды: уменьшение перед отправкой, миниатюры для дневника и снимки незаконченных расчётов. Всё лежит только
+// на этом устройстве (IndexedDB): в облаке и в localStorage фото быстро съели бы место тренировок.
 const FULL = 1280, THUMB = 320; // длинная сторона, px
 
 function toJpeg(img, maxSide, quality) {
@@ -40,8 +40,10 @@ export async function preparePhoto(file) {
 
 let opening;
 const openDatabase = () => opening ??= new Promise((resolve, reject) => {
-  const req = indexedDB.open("fitness-food", 1);
-  req.onupgradeneeded = () => req.result.createObjectStore("photos"); // ключ: [uid, id приёма пищи]
+  const req = indexedDB.open("fitness-food", 2);
+  req.onupgradeneeded = () => { // ключ в обоих хранилищах: [uid, id приёма пищи]
+    for (const name of ["photos", "jobs"]) if (!req.result.objectStoreNames.contains(name)) req.result.createObjectStore(name);
+  };
   req.onerror = () => reject(req.error);
   req.onsuccess = () => {
     req.result.onversionchange = () => { req.result.close(); opening = null; };
@@ -49,11 +51,11 @@ const openDatabase = () => opening ??= new Promise((resolve, reject) => {
   };
 }).catch(error => { opening = null; throw error; });
 
-async function run(mode, operation) {
+async function run(name, mode, operation) {
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction("photos", mode);
-    const request = operation(tx.objectStore("photos"));
+    const tx = db.transaction(name, mode);
+    const request = operation(tx.objectStore(name));
     tx.oncomplete = () => resolve(request?.result);
     tx.onabort = () => reject(tx.error || new Error("Photo store aborted"));
   });
@@ -61,13 +63,18 @@ async function run(mode, operation) {
 
 const ofOwner = owner => IDBKeyRange.bound([owner, ""], [owner, "\uffff"]);
 
-export const savePhoto = (owner, id, blob) => run("readwrite", store => store.put(blob, [owner, id]));
-export const loadPhoto = (owner, id) => run("readonly", store => store.get([owner, id]));
-export const forgetPhotos = owner => run("readwrite", store => store.delete(ofOwner(owner)));
+export const savePhoto = (owner, id, blob) => run("photos", "readwrite", store => store.put(blob, [owner, id]));
+export const loadPhoto = (owner, id) => run("photos", "readonly", store => store.get([owner, id]));
+export const forgetPhotos = owner => Promise.all(["photos", "jobs"].map(name => run(name, "readwrite", store => store.delete(ofOwner(owner)))));
+
+/** Незаконченные расчёты (foodJobs.js). */
+export const saveJob = (owner, job) => run("jobs", "readwrite", store => store.put(job, [owner, job.id]));
+export const loadJobs = owner => run("jobs", "readonly", store => store.getAll(ofOwner(owner)));
+export const forgetJob = (owner, id) => run("jobs", "readwrite", store => store.delete([owner, id]));
 
 /** Удаляет миниатюры записей, которых больше нет (удалены здесь или на другом устройстве). */
 export async function prunePhotos(owner, keepIds) {
-  const keys = await run("readonly", store => store.getAllKeys(ofOwner(owner)));
+  const keys = await run("photos", "readonly", store => store.getAllKeys(ofOwner(owner)));
   const gone = keys.filter(([, id]) => !keepIds.has(id));
-  if (gone.length) await run("readwrite", store => { for (const key of gone) store.delete(key); });
+  if (gone.length) await run("photos", "readwrite", store => { for (const key of gone) store.delete(key); });
 }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long press on the app icon. Android starts the app afresh (NEW_TASK | CLEAR_TASK) with this action. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="snap"
+        android:enabled="true"
+        android:icon="@drawable/ic_snap"
+        android:shortcutShortLabel="@string/snap_food"
+        android:shortcutLongLabel="@string/snap_food">
+        <intent
+            android:action="com.max1340.fitnessapp.SNAP"
+            android:targetPackage="com.max1340.fitnessapp"
+            android:targetClass="com.max1340.fitnessapp.MainActivity" />
+    </shortcut>
+</shortcuts>

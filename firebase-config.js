@@ -23,5 +23,11 @@ export const isFirebaseConfigured = !Object.values(firebaseConfig).some(v => /YO
 /** Корневой узел данных приложения в Realtime Database. */
 export const ROOT_COLLECTION = "fitnessApp";
 
+/**
+ * Адрес сервера с общим ключом ИИ для страницы «Еда» (worker/, см. README), например
+ * "https://fitness-food.имя.workers.dev". Пусто — сервера нет: каждый пользуется своим ключом.
+ */
+export const FOOD_SERVER = "https://fitness-food.max1340.workers.dev";
+
 /** Версия Firebase SDK (зафиксирована; должна совпадать с URL в js/auth.js, js/db.js и sw.js). */
 export const FIREBASE_VERSION = "10.12.2";

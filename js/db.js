@@ -199,6 +199,10 @@ export function watchSharedExercises(cb) {
   }, () => {});
 }
 
+/** Узлы вне ветки пользователя (доступ к общему ключу ИИ): без кэша и очереди. Запрет правил — просто нет ответа. */
+export const watchRoot = (path, cb) => onValue(ref(db, `${ROOT_COLLECTION}/${path}`), snap => cb(snap.val()), () => {});
+export const updateRoot = updates => update(ref(db, ROOT_COLLECTION), updates);
+
 /** Подписка на коллекцию в Realtime Database с мгновенной отдачей локального кэша. */
 export function watchCollection(name, cb, onError) {
   const owner = currentUserId;
