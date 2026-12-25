@@ -45,7 +45,7 @@ export function openWeek(data, openDay) {
         fact(S.weightLabel, weight ? fmtWeight(weight.kg) : "–",
           change === null ? "" : Math.abs(change) < 0.05 ? S.weightSame : S.weightChange(`${change > 0 ? "+" : "−"}${fmtWeight(Math.abs(change))}`)),
         fact(S.workouts, String(week.workouts), week.minutes ? S.minutes(week.minutes) : "")),
-      h("p", { class: "small muted" }, S.weekNote));
+      h("p", { class: "fd-note" }, S.weekNote));
   }
 
   const off = watchCollection("sessions", docs => { sessions = docs; if (box.isConnected) paint(); }, e => console.warn("food week:", e));

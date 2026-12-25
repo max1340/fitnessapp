@@ -9,8 +9,8 @@ import { FoodAiError } from "./food.js";
 const TIMEOUT = 100000; // чуть дольше, чем сам сервер ждёт ИИ
 const OWNER_ONLY = ["key", "denied", "credit", "model"]; // чинит только владелец ключа
 
-/** known — база ответила; users — все пользователи (только у владельца); server — { ready, service, … } или null, пока сервер не ответил. */
-const CLOSED = { admin: false, known: false, granted: false, requested: false, users: [], server: null };
+/** known — база ответила; users — все пользователи (только у владельца); server — { ready, service, … } или null, пока сервер не ответил; trouble — код ошибки, если не смог. */
+const CLOSED = { admin: false, known: false, granted: false, requested: false, users: [], server: null, trouble: "" };
 export const access = { ...CLOSED };
 let user = null, offs = [];
 const listeners = new Set();
@@ -45,10 +45,13 @@ export const askServer = (request, signal) => call("POST", "/estimate", request,
 /** Есть ли чем считать без своего ключа. Пока сервер не ответил, считаем, что есть: ошибку покажет сам расчёт. */
 export const sharedReady = () => (access.admin || access.granted) && access.server?.ready !== false;
 
-export async function loadStatus() {
-  if (!FOOD_SERVER || !(access.admin || access.granted)) return;
-  access.server = await call("GET", "/status");
-  changed();
+let asking = null;
+export function loadStatus() {
+  if (!FOOD_SERVER || !(access.admin || access.granted)) return Promise.resolve();
+  return asking ||= call("GET", "/status").then(status => { access.server = status; access.trouble = ""; }, e => {
+    access.trouble = e.code;
+    console.warn("food server:", e.code);
+  }).finally(() => { asking = null; changed(); });
 }
 export async function saveShared(config) { access.server = await call("PUT", "/key", config); changed(); }
 export async function removeShared() { access.server = await call("DELETE", "/key"); changed(); }
@@ -95,7 +98,7 @@ export function watchAccess(who, { page = false } = {}) {
     cb(v);
     access.known = answered.add(path).size === 2;
     if (access.known) lsSetUser(who.uid, "food:shared", access.admin || access.granted ? "1" : "");
-    if (page && !access.server) loadStatus().catch(e => console.warn("food server:", e.code));
+    if (page && !access.server) loadStatus();
   });
   own("admins", v => {
     if (v === true && !access.admin && page) for (const name of ["people", "foodAccess", "foodRequests"])

@@ -12,13 +12,14 @@ async function review() {
     page.on("pageerror", e=>errors.push(e.message));
     page.on("console", m=>{ if(m.type()==="error" && !m.text().startsWith("Failed to load")) errors.push(m.text()); });
     const stub = readFileSync("tests/firebase.stub.js","utf8").replace("onValue = () => () => {}",
-      "onValue = (path,cb) => {queueMicrotask(()=>cb({val:()=>window.seed[path.split('/').pop()]||{}}));return ()=>{};}") +
+      "onValue = (path,cb) => {queueMicrotask(()=>cb({val:()=>path.includes('/admins/')?sessionStorage.owner==='1':window.seed[path.split('/').pop()]||{}}));return ()=>{};}") +
       "export const MIN_PASSWORD_LEN=8,waitForInitialAuth=async()=>window.guest?null:({uid:'tester1',displayName:'Алексей',email:'test@example.org'}),onAuthChange=()=>()=>{};";
     await page.route("**/*",route=>{
       const {hostname,pathname} = new URL(route.request().url());
       if(hostname==="www.gstatic.com" || pathname==="/js/auth.js")
         return route.fulfill({body:stub,contentType:"text/javascript",headers:{"Access-Control-Allow-Origin":"*"}});
       if(hostname==="fitness.invalid" && pathname==="/") return route.fulfill({path:"index.html"});
+      if(hostname==="fitness.invalid" && pathname==="/admin.html") return route.fulfill({contentType:"text/html",body:"<title>panel</title>"}); // сама страница проверяется в food.browser.cjs
       if(hostname==="fitness.invalid" && /^\/(js\/(views\/)?\w+\.js|firebase-config\.js|styles\.css|desktop\.(html|css)|icons\/icon.svg)$/.test(pathname))
         return route.fulfill({path:pathname.slice(1)});
       return route.abort();
@@ -101,6 +102,17 @@ async function review() {
     await page.locator('[data-v="history"]').click();
     await page.locator(".hRow").first().waitFor();
     assert.equal(await page.locator(".hRow").count(),8);
+    // Вход в панель управления есть только у владельца
+    await page.locator('[data-v="settings"]').click();
+    await page.locator("#sec-account").waitFor();
+    assert.equal(await page.getByText("Кому открыта «Еда»").count(),0);
+    await page.evaluate(()=>sessionStorage.setItem("owner","1"));
+    await page.reload();
+    await page.locator("#sec-account").getByText("Кому открыта «Еда»").waitFor();
+    if(process.env.DESKTOP_SHOTS) await page.locator("#sec-account").screenshot({path:path.join(process.env.DESKTOP_SHOTS,"owner-account.png")});
+    await page.locator("#sec-account .btnGhost").filter({hasText:"Открыть"}).click();
+    await page.waitForURL("**/admin.html");
+    await page.goto("https://fitness.invalid/desktop.html#/settings");
     await page.evaluate(()=>sessionStorage.setItem("guest","1"));
     await page.reload();
     await page.locator("#auth-screen").waitFor({timeout:5000});

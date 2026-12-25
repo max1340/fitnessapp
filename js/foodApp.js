@@ -1,6 +1,6 @@
-// Тестовая страница «Еда» (food.html): экран дня, частые блюда, цель и запуск.
+// Страница «Еда» (food.html): экран дня, меню «+» и настроек, цель и запуск.
 // Живёт отдельно от основного приложения; из его данных читает meta, а для итогов недели ещё и тренировки.
-import { h, clear, icon, iconBtn, sheet, toast, showUndoSnackbar, haptic, fmtNum, fmtShortDate } from "./ui.js";
+import { h, clear, icon, iconBtn, sheet, toast, showUndoSnackbar, haptic, fmtNum, fmtShortDate, dismissUndo } from "./ui.js";
 import { waitForInitialAuth, onAuthChange } from "./auth.js";
 import { activateUserSession, uid } from "./store.js";
 import { watchCollection, saveDoc, removeDoc, flushOfflineQueue } from "./db.js";
@@ -8,11 +8,11 @@ import { getLang } from "./i18n.js";
 import { FOOD_PREFIX, GOALS_ID, NUTRIENTS, cleanItem, totals, readMeal, isSameDay, addDays, mealsOfDay, frequentMeals } from "./food.js";
 import { savePhoto, loadPhoto, prunePhotos } from "./foodPhotos.js";
 import { access, expectShared, foodOpen, loadStatus, onAccess, watchAccess } from "./foodServer.js";
-import { canCount } from "./foodKeys.js";
+import { canCount, ownKey, usesShared } from "./foodKeys.js";
 import { isRunning, pendingJobs, resumeJobs, startJobs } from "./foodJobs.js";
 import { keyActions, onSettingsChange, openAiSettings } from "./foodSettings.js";
-import { macros, numberField, openMeal } from "./foodMeal.js";
-import { openAdmin } from "./foodAdmin.js";
+import { openMeal } from "./foodMeal.js";
+import { group, macroGrid, numberRow, row } from "./foodList.js";
 import { openWeek } from "./foodWeek.js";
 import { foodStrings } from "./foodStrings.js";
 
@@ -65,92 +65,115 @@ function dayNav() {
     h("h2", { "aria-live": "polite" }, dayTitle()), next);
 }
 
-const meter = (value, goal) => h("span", { class: "fd-meter", "aria-hidden": "true" },
-  h("span", { style: `width:${Math.min(100, Math.round(value / goal * 100))}%` }));
+const RADIUS = 88, ROUND = 2 * Math.PI * RADIUS;
+let ringShown = 0;
+
+/** Кольцо дня: какая часть цели съедена. Доезжает до нового значения от прежнего. */
+function ring(share) {
+  const NS = "http://www.w3.org/2000/svg", svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("viewBox", "0 0 200 200");
+  svg.setAttribute("class", "fd-ring");
+  svg.setAttribute("aria-hidden", "true");
+  const [, arc] = [0, 1].map(() => {
+    const circle = document.createElementNS(NS, "circle");
+    for (const [k, v] of [["cx", 100], ["cy", 100], ["r", RADIUS]]) circle.setAttribute(k, v);
+    svg.append(circle);
+    return circle;
+  });
+  const draw = v => { arc.style.strokeDashoffset = ROUND * (1 - v); arc.style.opacity = v ? 1 : 0; };
+  arc.setAttribute("class", "on");
+  arc.style.strokeDasharray = ROUND;
+  draw(ringShown);
+  ringShown = share;
+  requestAnimationFrame(() => { arc.getBoundingClientRect(); draw(share); });
+  return svg;
+}
 
 function summary(sum) {
-  const diff = goals.kcal ? goals.kcal - sum.kcal : 0;
-  const macro = (key, label) => h("div", { class: "fd-macro" },
-    h("small", {}, label),
-    h("strong", {}, fmtNum(sum[key]), h("small", {}, goals[key] ? ` / ${fmtNum(goals[key])} ${S.g}` : ` ${S.g}`)),
-    goals[key] ? meter(sum[key], goals[key]) : null);
-  // Из итогов недели открывается полдень выбранного дня: добавленная там еда получит обычное время.
-  const week = () => openWeek(() => ({ meals, weights, goals }), t => showDay(t + 432e5));
-  return h("section", { class: "panel fd-summary" },
-    h("div", { class: "fd-kcal" },
-      h("strong", {}, String(sum.kcal)),
-      h("span", {}, goals.kcal ? S.ofGoal(goals.kcal) : S.kcal)),
-    goals.kcal ? meter(sum.kcal, goals.kcal) : null,
-    goals.kcal ? h("p", { class: "small muted" }, diff > 0 ? S.left(diff) : diff < 0 ? S.over(-diff) : S.exact) : null,
-    h("div", { class: "fd-macros" }, macro("p", S.protein), macro("f", S.fat), macro("c", S.carbs)),
-    h("div", { class: "fd-pair" },
-      h("button", { class: "btn small", type: "button", onclick: openGoals }, NUTRIENTS.some(k => goals[k]) ? S.editGoal : S.setGoal),
-      h("button", { class: "btn small", type: "button", onclick: week }, icon("week", 18), S.weekTitle)));
+  const goal = goals.kcal;
+  return h("section", { class: "fd-summary" },
+    h("div", { class: "fd-kcal" + (goal ? " has-goal" : "") }, goal ? ring(Math.min(1, sum.kcal / goal)) : null,
+      h("strong", {}, String(sum.kcal)), h("span", {}, goal ? S.ofGoal(goal) : S.kcal)),
+    goal ? null : h("button", { class: "btn small", type: "button", onclick: openGoals }, S.setGoal),
+    sum.kcal || goals.p || goals.f || goals.c ? macroGrid(sum, goals) : null);
 }
 
 const clock = t => new Date(t).toLocaleTimeString(getLang(), { hour: "2-digit", minute: "2-digit" });
 
 function mealRow(meal) {
-  const sum = totals(meal.items);
-  return h("button", { class: "list-item fd-meal", type: "button", onclick: () => openMeal({ meal }, app) },
+  return h("button", { class: "fd-row fd-meal", type: "button", onclick: () => openMeal({ meal }, app) },
     h("span", { class: "fd-thumb" }, icon("food", 20), thumbImage(meal.id, "")),
-    h("span", { class: "grow" }, h("strong", {}, meal.title || S.untitled), h("small", { class: "muted" }, `${clock(meal.t)} · ${macros(S, sum)}`)),
-    h("span", { class: "fd-row-kcal" }, h("strong", {}, String(sum.kcal)), h("small", { class: "muted" }, S.kcal)));
+    h("span", { class: "grow" }, h("span", { class: "fd-name" }, meal.title || S.untitled), h("small", {}, clock(meal.t))),
+    h("span", { class: "fd-value" }, `${totals(meal.items).kcal} ${S.kcal}`));
 }
 
 /** Расчёт, который ещё не стал записью: идёт, ждёт сеть или ключ, не удался. */
 function jobRow(job) {
   const code = job.error?.code;
   const text = isRunning(job) ? S.jobRunning : job.answer ? S.jobNotFood : code === "nokey" ? S.jobNoKey : ["network", "timeout", "busy", "limit"].includes(code) ? S.jobWaits : S.jobFailed;
-  return h("button", { class: "list-item fd-meal fd-job", type: "button", onclick: () => openMeal({ job }, app) },
+  return h("button", { class: "fd-row fd-meal fd-job", type: "button", onclick: () => openMeal({ job }, app) },
     h("span", { class: "fd-thumb" + (isRunning(job) ? " busy" : "") }, icon(isRunning(job) ? "refresh" : "food", 20), isRunning(job) ? null : thumbImage(job.id, "")),
-    h("span", { class: "grow" }, h("strong", {}, job.title || job.hint || S.untitled), h("small", { class: "muted" }, `${clock(job.t)} · ${text}`)),
-    icon("chevronRight", 18));
+    h("span", { class: "grow" }, h("span", { class: "fd-name" }, job.title || job.hint || S.untitled), h("small", {}, text)));
 }
 
 /** «Еда» закрыта этому человеку. Пока база не ответила, так не говорим. */
 function paintClosed() {
   if (access.known) {
-    view.append(h("section", { class: "panel" }, h("h3", {}, S.closedTitle), h("p", { class: "small muted" }, S.closedText), keyActions()));
+    view.append(h("section", { class: "panel fd-connect" }, h("h3", {}, S.closedTitle), h("p", { class: "muted" }, S.closedText), keyActions()));
   } else if (late) showMessage(S.accessUnknown, S.reload, () => location.reload());
   else view.append(h("p", { class: "empty" }, S.loading));
 }
 
 function render() {
   const open = foodOpen();
-  bar.hidden = gearBtn.hidden = !open || !owner;
+  bar.hidden = gearBtn.hidden = weekBtn.hidden = !open || !owner;
   clear(view);
   if (!open) { paintClosed(); return; }
   if (!loaded) { view.append(h("p", { class: "empty" }, S.loading)); return; }
   const list = mealsOfDay(meals, currentDay()), jobs = mealsOfDay(pendingJobs(), currentDay());
   view.append(dayNav(), summary(totals(list.flatMap(m => m.items))));
   if (!canCount() && !expectShared()) {
-    view.append(h("section", { class: "panel" }, h("h3", {}, S.connectTitle),
-      h("p", { class: "small muted" }, access.admin ? S.connectAdmin : S.connectText), keyActions()));
+    view.append(h("section", { class: "panel fd-connect" }, h("h3", {}, S.connectTitle),
+      h("p", { class: "muted" }, access.admin ? S.connectAdmin : S.connectText), keyActions()));
   }
-  view.append(list.length || jobs.length ? h("div", { class: "fd-list" }, list.map(mealRow), jobs.map(jobRow))
-    : h("div", { class: "empty" }, h("strong", {}, S.empty), h("p", { class: "small" }, S.emptyHint)));
-  paintQuick();
+  view.append(list.length || jobs.length ? group([...list.map(mealRow), ...jobs.map(jobRow)])
+    : h("p", { class: "empty" }, day === null ? S.emptyHint : S.empty));
 }
 
 /* ---------- Шапка ---------- */
-const adminBtn = iconBtn("people", S.adminTitle, () => openAdmin(), "fd-admin-btn");
-const gearBtn = iconBtn("gear", S.aiTitle, () => openAiSettings());
+const weekBtn = iconBtn("week", S.weekTitle, () => openWeek(() => ({ meals, weights, goals }), t => showDay(t + 432e5))); // полдень: добавленная там еда получит обычное время
+const gearBtn = iconBtn("gear", S.settings, () => openMenu(), "fd-gear");
 
 function buildChrome() {
   document.title = S.page;
   head.append(
     h("a", { class: "btn icon", href: "./", "aria-label": S.back, title: S.back,
-      onclick: e => { e.preventDefault(); location.replace("./"); } }, icon("arrowLeft")),
-    h("h1", {}, S.page, " ", h("span", { class: "fd-beta" }, S.beta)));
+      onclick: e => { e.preventDefault(); location.replace("./"); } }, icon("chevronLeft", 26)),
+    h("h1", {}, S.page));
 }
 
-function paintAdmin() {
-  const waiting = access.users.filter(p => p.asked).length, label = waiting ? S.adminWaiting(waiting) : S.adminTitle;
-  adminBtn.hidden = !access.admin;
-  adminBtn.classList.toggle("has-news", waiting > 0);
-  adminBtn.setAttribute("aria-label", label);
-  adminBtn.title = label;
+const waiting = () => access.users.filter(p => p.asked).length;
+
+/** Точка на шестерёнке: у владельца новый запрос доступа. */
+function paintNews() {
+  const label = waiting() ? `${S.settings}. ${S.requests}: ${waiting()}` : S.settings;
+  gearBtn.classList.toggle("has-news", waiting() > 0);
+  gearBtn.setAttribute("aria-label", label);
+  gearBtn.title = label;
+}
+
+function openMenu() {
+  dismissUndo(); // подсказка «Отменить» закрывала бы строки листа
+  const go = task => () => { sh.close(); task(); };
+  // «Управление» занимает в истории место этого листа: «Назад» оттуда возвращает на экран дня, а не к открытому меню.
+  const manage = () => {
+    addEventListener("pageshow", () => sh.close(), { once: true });
+    if (history.state?.overlayDepth) location.replace("admin.html"); else location.assign("admin.html");
+  };
+  const sh = sheet(h("div", { class: "stack fd-form" },
+    group([row(S.goalTitle, go(openGoals), { value: goals.kcal ? `${goals.kcal} ${S.kcal}` : S.notSet }),
+      row(S.aiTitle, go(() => openAiSettings()), { value: usesShared() ? S.sharedKey : ownKey() ? S.ownKey : S.notSet })]),
+    access.admin ? group(row(S.adminTitle, manage, { sub: S.adminSub, value: waiting() ? S.newRequests(waiting()) : "" })) : null), { title: S.settings });
 }
 
 /* ---------- Нижняя панель ---------- */
@@ -161,22 +184,18 @@ function explainPicker() {
     h("button", { class: "btn primary", type: "button", onclick: () => { sh.close(); openMeal({}, app); } }, S.manualLong)), { title: S.pickerTitle });
 }
 
-const quick = h("div", { class: "fd-quick", role: "group", hidden: true });
-let quickShown = "";
 let shoot = () => {};
 
-/** Частые блюда. Перерисовка только при изменении списка, чтобы не сбивать прокрутку. */
-function paintQuick() {
-  const list = frequentMeals(meals, Date.now()), key = JSON.stringify(list.map(m => [m.id, m.title, m.items]));
-  if (key === quickShown) return;
-  quickShown = key;
-  quick.hidden = !list.length;
-  quick.setAttribute("aria-label", S.frequent);
-  clear(quick).append(...list.map(meal => {
-    const { kcal } = totals(meal.items);
-    return h("button", { class: "btn small", type: "button", "aria-label": S.repeatLabel(meal.title, kcal), onclick: () => repeatMeal(meal) },
-      icon("plus", 16), h("span", {}, meal.title), h("small", {}, String(kcal)));
-  }));
+/** Всё, кроме камеры: галерея, описание словами и блюда, которые едят часто. */
+function openAdd(pickPhoto) {
+  dismissUndo();
+  const go = task => () => { sh.close(); task(); }, often = frequentMeals(meals, Date.now());
+  const sh = sheet(h("div", { class: "stack fd-form" },
+    group([row(S.gallery, go(pickPhoto), { lead: icon("image") }), row(S.describe, go(() => openMeal({}, app)), { lead: icon("pencil") })]),
+    often.length ? group(often.map(meal => {
+      const { kcal } = totals(meal.items);
+      return row(meal.title, go(() => repeatMeal(meal)), { value: `${kcal} ${S.kcal}`, mark: "plus", cls: "fd-often", aria: S.repeatLabel(meal.title, kcal) });
+    }), { title: S.frequent }) : null), { title: S.addTitle });
 }
 
 function repeatMeal(meal) {
@@ -202,15 +221,14 @@ function buildBar() {
   const camera = picker(true), gallery = picker(false);
   const open = input => () => { opened = performance.now(); input.click(); };
   shoot = open(camera);
-  const side = (name, label, onclick) => h("button", { class: "btn fd-side", type: "button", onclick }, icon(name, 20), h("span", {}, label));
-  bar.append(quick, camera, gallery,
+  bar.append(camera, gallery,
     h("button", { class: "btn primary fd-shoot", type: "button", onclick: shoot }, icon("camera", 22), S.takePhoto),
-    side("image", S.gallery, open(gallery)), side("pencil", S.manual, () => openMeal({}, app)));
+    h("button", { class: "btn icon fd-plus", type: "button", "aria-label": S.otherWays, title: S.otherWays, onclick: () => openAdd(open(gallery)) }, icon("plus", 26)));
   new ResizeObserver(() => document.documentElement.style.setProperty("--fd-bar", bar.offsetHeight + "px")).observe(bar);
-  adminBtn.hidden = true;
-  gearBtn.title = S.aiTitle; // язык аккаунта мог смениться
-  gearBtn.setAttribute("aria-label", S.aiTitle);
-  head.append(adminBtn, gearBtn);
+  weekBtn.title = S.weekTitle; // язык аккаунта мог смениться
+  weekBtn.setAttribute("aria-label", S.weekTitle);
+  paintNews();
+  head.append(weekBtn, gearBtn);
 }
 
 /* ---------- Запуск с иконки ---------- */
@@ -235,12 +253,8 @@ async function openFromShortcut() {
 }
 
 let entered = false;
-/** Дождались доступа: снимок с иконки ждёт его, а панель из настроек открывается только владельцу. */
+/** Снимок с иконки ждёт, пока станет известно, что «Еда» открыта. */
 function enter() {
-  if (access.admin && location.search === "?admin") {
-    history.replaceState(history.state, "", location.pathname);
-    openAdmin();
-  }
   if (entered || !foodOpen()) return;
   entered = true;
   openFromShortcut();
@@ -278,10 +292,11 @@ const app = { day: currentDay, save: storeMeal, remove: deleteMeal, thumb: thumb
 
 /* ---------- Цель на день ---------- */
 function openGoals() {
+  dismissUndo();
   if (!synced) { toast(S.goalWait); return; } // иначе пустая форма затёрла бы сохранённые цели
   const next = {};
-  const field = (key, label) => numberField(label, goals[key], v => { next[key] = Math.round(v); }).el;
-  const sh = sheet(h("form", { class: "stack", onsubmit: e => {
+  const field = (key, label, unit) => numberRow(label, unit, goals[key], v => { next[key] = Math.round(v); }).el;
+  const sh = sheet(h("form", { class: "stack fd-form", onsubmit: e => {
     e.preventDefault();
     goals = { ...goals, ...next };
     saveDoc("meta", { id: GOALS_ID, ...goals }).catch(err => console.error("save goals", err));
@@ -289,9 +304,7 @@ function openGoals() {
     sh.close();
     render();
   } },
-    field("kcal", S.kcal),
-    h("div", { class: "fd-goal-macros" }, field("p", `${S.protein}, ${S.g}`), field("f", `${S.fat}, ${S.g}`), field("c", `${S.carbs}, ${S.g}`)),
-    h("p", { class: "small muted" }, S.goalHint),
+    group([field("kcal", S.calories, S.kcal), field("p", S.protein, S.g), field("f", S.fat, S.g), field("c", S.carbs, S.g)], { note: S.goalHint }),
     h("button", { class: "btn primary", type: "submit" }, S.save)), { title: S.goalTitle });
 }
 
@@ -335,7 +348,7 @@ function start(user) {
   flushOfflineQueue();
   onSettingsChange(() => { render(); resumeJobs(); });
   onAccess(() => {
-    paintAdmin();
+    paintNews();
     render();
     if (loaded) resumeJobs(); // доступ могли открыть, пока снимок ждал ключа
     enter();
@@ -346,7 +359,7 @@ function start(user) {
   document.addEventListener("visibilitychange", () => {
     if (document.hidden || !loaded) return;
     render();
-    if (!access.server) loadStatus().catch(() => {});
+    if (!access.server) loadStatus();
   });
 }
 

@@ -130,13 +130,14 @@ async function open(browser, name, { remote = {}, server = null, first = ".fd-su
     if (hostname === "fitness.invalid" && pathname === "/") return route.fulfill({ contentType: "text/html", body: "<title>home</title>" });
     // Шрифт на телефоне может оказаться шире, чем здесь: вёрстку проверяем самым широким из обычных.
     if (pathname === "/food.css" && !shots) return route.fulfill({ contentType: "text/css", body: readFileSync("food.css", "utf8") + '\n* { font-family: Verdana, "DejaVu Sans", sans-serif !important; }' });
-    if (hostname === "fitness.invalid" && /^\/(js\/(views\/)?\w+\.js|vendor\/anthropic\.js|firebase-config\.js|styles\.css|food\.(html|css)|index\.html|recap\.css|icons\/icon.svg)$/.test(pathname))
+    if (hostname === "fitness.invalid" && /^\/(js\/(views\/)?[\w-]+\.js|vendor\/anthropic\.js|firebase-config\.js|styles\.css|food\.(html|css)|(index|admin)\.html|recap\.css|icons\/icon.svg)$/.test(pathname))
       return route.fulfill({ path: pathname.slice(1) });
     return route.abort();
   });
 
   const button = label => page.getByRole("button", { name: label, exact: true });
-  const items = page.locator(".fd-item");
+  const items = page.locator(".fd-item"), rowOf = name => page.locator(".sheet-wrap:not(.closing) button.fd-row").filter({ hasText: name });
+  const field = i => page.locator(".fd-fields input").nth(i); // вес, ккал, Б, Ж, У
   await page.goto("https://fitness.invalid/food.html");
   await page.locator(first).waitFor();
   // Снимок больше, чем нужно ИИ: проверяем уменьшение.
@@ -146,8 +147,17 @@ async function open(browser, name, { remote = {}, server = null, first = ".fd-su
     return c.toDataURL("image/png").split(",")[1];
   }), "base64") };
   return {
-    page, ai, errors, photo, button, items,
-    field: (item, i) => items.nth(item).locator(".fd-fields input").nth(i), // вес, ккал, Б, Ж, У
+    page, ai, errors, photo, button, items, rowOf, field,
+    /** Числа продукта: строка открывает лист, «Готово» закрывает. */
+    edit: async (item, task) => {
+      await items.nth(item).tap();
+      await task();
+      await button("Готово").tap();
+      await page.locator(".fd-fields").waitFor({ state: "detached" });
+    },
+    settings: async (name = "Расчёт калорий") => { await button("Настройки").tap(); await rowOf(name).tap(); },
+    other: async name => { await button("Другие способы").tap(); await rowOf(name).tap(); },
+    more: () => page.locator(".fd-more summary").tap(),
     total: page.locator(".fd-total strong"),
     status: page.locator(".fd-status"),
     meals: page.locator(".fd-meal:not(.fd-job)"),
@@ -164,13 +174,13 @@ async function open(browser, name, { remote = {}, server = null, first = ".fd-su
     remoteFood: () => page.evaluate(() => remoteFood()),
     shot: async id => { if (shots) { await page.waitForTimeout(400); await page.screenshot({ path: path.join(shots, `${name}-${id}.png`) }); } },
     noOverflow: async where => assert.deepEqual(await page.evaluate(() => Array.from(document.querySelectorAll("body *"))
-      .filter(el => el.clientWidth > 0 && !el.closest(".fd-quick .btn") && el.getBoundingClientRect().right > innerWidth + 1).map(el => el.className?.baseVal ?? el.className).slice(0, 5)), [], "overflow: " + where)
+      .filter(el => el.clientWidth > 0 && el.getBoundingClientRect().right > innerWidth + 1).map(el => el.className?.baseVal ?? el.className).slice(0, 5)), [], "overflow: " + where)
   };
 }
 
 /** Главный сценарий с ключом OpenRouter: ключ, фото, правка, дневник, очередь, экраны. */
 async function diary(browser) {
-  const { page, ai, errors, photo, button, items, field, total, status, meals, camera, gallery, key, model, closeSheet, sheetsClosed, stored, remoteFood, shot, noOverflow, jobs } = await open(browser, "diary");
+  const { page, ai, errors, photo, button, items, rowOf, field, edit, settings, other, total, status, meals, camera, gallery, key, model, closeSheet, sheetsClosed, stored, remoteFood, shot, noOverflow, jobs } = await open(browser, "diary");
   const dayKcal = page.locator(".fd-kcal strong");
   assert.equal(await dayKcal.textContent(), "0");
   await noOverflow("empty day");
@@ -179,7 +189,7 @@ async function diary(browser) {
   // Камера открывается и без ключа: снимок ждёт, пока ключ введут. OpenRouter выбран сразу, список моделей приходит с сервера.
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button("Снять еду").tap()]);
   await chooser.setFiles(photo);
-  await status.getByText("нужен ключ ИИ").waitFor();
+  await status.getByText("нужен ключ").waitFor();
   assert.equal(ai.calls.length, 0);
   await shot("2-photo-without-key");
   await status.getByRole("button", { name: "Ввести ключ" }).tap();
@@ -205,26 +215,48 @@ async function diary(browser) {
   // Расчёт продолжается сам, снимать заново не нужно.
   await items.nth(1).waitFor();
   assert.equal(await total.textContent(), "508 ккал");
-  await status.getByText("Рис посчитан без масла.").waitFor();
+  await page.getByText("Рис посчитан без масла.").waitFor();
+  assert.doesNotMatch(await page.locator(".fd-sheet").innerText(), /\$|gemini|ИИ/i, "no model names or prices");
   await noOverflow("meal");
   await shot("3-meal");
+  // Лист закрывает весь экран и цветом не отличается от страницы: на айфоне не остаётся полос.
+  assert.deepEqual(await page.evaluate(() => {
+    const el = document.querySelector(".sheet.full"), { x, y, width, height } = el.getBoundingClientRect();
+    return [x, y, width, height, getComputedStyle(el).backgroundColor === getComputedStyle(document.body).backgroundColor];
+  }), [0, 0, 390, 844, true]);
+  // Ошибка iOS: высота страницы меньше экрана на строку состояния. Запас под полоску «домой» тогда не удваивается.
+  const shortView = (standalone, gap) => page.evaluate(([on, px]) => {
+    Object.defineProperty(navigator, "standalone", { value: on, configurable: true });
+    Object.defineProperty(screen, "height", { value: innerHeight + px, configurable: true });
+    dispatchEvent(new Event("resize"));
+    return [document.documentElement.classList.contains("short-view"), getComputedStyle(document.documentElement).getPropertyValue("--safe-b").trim()];
+  }, [standalone, gap]);
+  assert.deepEqual(await shortView(true, 59), [true, "8px"]);
+  assert.equal((await shortView(true, 0))[0], false);
+  assert.equal((await shortView(false, 59))[0], false, "Safari and Android are not touched");
 
   // Правка веса: первая цифра не теряется, калории идут следом. Правка калорий становится новой основой.
-  await field(0, 0).tap();
-  await field(0, 0).pressSequentially("300", { delay: 40 });
-  assert.equal(await field(0, 0).inputValue(), "300");
-  assert.equal(await field(0, 1).inputValue(), "390");
-  assert.equal(await field(0, 4).inputValue(), "84");
+  await edit(0, async () => {
+    await field(0).tap();
+    await field(0).pressSequentially("300", { delay: 40 });
+    assert.equal(await field(0).inputValue(), "300");
+    assert.equal(await field(1).inputValue(), "390");
+    assert.equal(await field(4).inputValue(), "84");
+    await noOverflow("item");
+    await shot("3-item");
+  });
   assert.equal(await total.textContent(), "638 ккал");
-  await field(0, 1).fill("400");
-  await field(0, 0).fill("150");
-  assert.equal(await field(0, 1).inputValue(), "200");
-  await field(0, 0).fill(""); // стёртый вес: в полях то же, что попадёт в запись
-  assert.equal(await field(0, 1).inputValue(), "400");
+  await edit(0, async () => {
+    await field(1).fill("400");
+    await field(0).fill("150");
+    assert.equal(await field(1).inputValue(), "200");
+    await field(0).fill(""); // стёртый вес: в полях то же, что попадёт в запись
+    assert.equal(await field(1).inputValue(), "400");
+    await field(0).fill("300");
+    assert.equal(await field(1).inputValue(), "400");
+  });
   assert.equal(await total.textContent(), "648 ккал");
-  await field(0, 0).fill("300");
-  assert.equal(await field(0, 1).inputValue(), "400");
-  await page.getByLabel("Название").fill("Обед у мамы");
+  await page.getByLabel("Название", { exact: true }).fill("Обед у мамы");
 
   // Закрыть с правками можно только после вопроса.
   await closeSheet();
@@ -233,14 +265,18 @@ async function diary(browser) {
 
   // Пересчёт с уточнением: ИИ получает уже исправленный список.
   ai.reply = { ...LUNCH, items: [...LUNCH.items.map((it, i) => (i ? it : { ...it, grams: 300, kcal: 400 })), { name: "Масло сливочное", grams: 10, kcal: 75, protein: 0.1, fat: 8.3, carbs: 0.1 }] };
-  await page.getByPlaceholder("Например: 200 г риса, соус без сахара").fill("добавил 10 г масла");
+  await rowOf("Поправить словами").tap();
+  await shot("3-refine");
+  await page.getByRole("textbox", { name: "Что поправить?" }).fill("добавил 10 г масла");
   await button("Пересчитать").tap();
   await items.nth(2).waitFor();
   const text = ai.calls.at(-1).body.messages[1].content[0].text;
   assert.match(text, /"grams":300,"kcal":400/);
   assert.match(text, /добавил 10 г масла/);
   assert.equal(await total.textContent(), "723 ккал");
-  await items.nth(1).getByRole("button", { name: "Удалить продукт" }).tap();
+  await items.nth(1).tap();
+  await button("Удалить продукт").tap();
+  await page.locator(".fd-fields").waitFor({ state: "detached" });
   assert.equal(await total.textContent(), "475 ккал");
   await button("Сохранить").tap();
   await sheetsClosed();
@@ -259,19 +295,27 @@ async function diary(browser) {
   assert.equal(await dayKcal.textContent(), "475");
 
   // Цель на день.
-  await button("Задать цель на день").tap();
-  await page.locator(".sheet input").first().fill("2000");
-  await page.locator(".sheet input").nth(1).fill("120");
+  await button("Задать цель").tap();
+  await page.getByLabel("Калории").fill("2000");
+  await page.getByLabel("Белки").fill("120");
+  await shot("3-goal");
   await button("Сохранить").tap();
-  await page.getByText("Осталось 1525 ккал").waitFor();
+  await page.getByText("из 2000 ккал").waitFor();
+  await sheetsClosed();
+  await button("Настройки").tap();
+  await rowOf("Цель на день").getByText("2000 ккал").waitFor();
+  assert.ok(await page.evaluate(() => getComputedStyle(document.querySelector(".sheet")).backgroundColor === getComputedStyle(document.body).backgroundColor), "no strip under a short sheet");
+  await shot("3-menu");
+  await closeSheet();
   await sheetsClosed();
 
   // Правка сохранённой записи: фото для ИИ уже нет, поэтому пересчёта нет, а поля работают.
   await meals.first().tap();
   await items.first().waitFor();
-  assert.equal(await button("Пересчитать").isVisible(), false);
-  await status.getByText("ИИ оценил в 723 ккал").waitFor();
-  await field(0, 1).fill("450");
+  assert.equal(await rowOf("Поправить словами").isVisible(), false);
+  assert.equal(await button("Сохранить").isVisible(), false, "nothing to save yet");
+  await shot("3-saved");
+  await edit(0, () => field(1).fill("450"));
   await button("Сохранить").tap();
   await sheetsClosed();
   assert.equal(await dayKcal.textContent(), "525");
@@ -279,7 +323,7 @@ async function diary(browser) {
   // Удаление и отмена.
   await meals.first().tap();
   await button("Удалить").tap();
-  await page.getByText("За этот день записей нет").waitFor();
+  await page.getByText("Сфотографируйте еду").waitFor();
   assert.deepEqual(await remoteFood(), []);
   await button("Отменить").tap();
   await meals.first().waitFor();
@@ -294,7 +338,7 @@ async function diary(browser) {
   await closeSheet();
   await page.getByText("Посчитаю и запишу сам").waitFor();
   await sheetsClosed();
-  await jobs.getByText("считается").waitFor();
+  await jobs.getByText("Считаю").waitFor();
   await shot("4-background");
   assert.equal((await remoteFood()).length, 1);
   ai.reply = LUNCH;
@@ -332,12 +376,12 @@ async function diary(browser) {
   assert.equal(await total.textContent(), "254 ккал");
   await button("2").tap();
   assert.equal(await total.textContent(), "1016 ккал");
-  assert.equal(await field(0, 0).inputValue(), "400");
+  assert.match(await items.first().textContent(), /400 г/);
   assert.equal(await button("2").getAttribute("aria-pressed"), "true");
   await shot("4-portion");
   await button("1").tap();
   assert.equal(await total.textContent(), "508 ккал", "back to exactly the same numbers");
-  await field(0, 1).fill("300");
+  await edit(0, () => field(1).fill("300"));
   await button("2").tap();
   assert.equal(await total.textContent(), "1096 ккал");
   await closeSheet();
@@ -347,30 +391,33 @@ async function diary(browser) {
   assert.equal(await jobs.count(), 0);
 
   // Описание словами вместо фото.
-  await button("Вручную").tap();
+  await other("Описать словами");
   await button("Посчитать").tap();
   await page.getByText("Напишите, что вы съели").waitFor();
-  await page.getByLabel("Опишите, что съели").fill("курица с рисом, большая тарелка");
+  await page.getByLabel("Что вы съели?").fill("курица с рисом, большая тарелка");
   await shot("4-describe");
   await noOverflow("describe");
   await button("Посчитать").tap();
   await items.nth(1).waitFor();
   assert.deepEqual(ai.calls.at(-1).body.messages[1].content.map(c => c.type), ["text"]);
   assert.match(ai.calls.at(-1).body.messages[1].content[0].text, /Description by the person: курица с рисом, большая тарелка/);
-  await page.getByLabel("Название").fill("Плов");
+  await page.getByLabel("Название", { exact: true }).fill("Плов");
   await button("Сохранить").tap();
   await sheetsClosed();
   assert.equal(await meals.count(), 4);
 
   // Частые блюда: одно касание записывает, «Отменить» убирает.
-  const chips = page.locator(".fd-quick button");
-  assert.deepEqual(await chips.allTextContents(), ["Курица с рисом508", "Плов508", "Обед у мамы525"], "frequent first, then recent");
-  await chips.first().tap();
+  const often = page.locator(".fd-often");
+  await button("Другие способы").tap();
+  assert.deepEqual(await often.allTextContents(), ["Курица с рисом508 ккал", "Плов508 ккал", "Обед у мамы525 ккал"], "frequent first, then recent");
+  await shot("4-add");
+  await often.first().tap();
   await page.getByText("Записано: Курица с рисом, 508 ккал").waitFor();
   assert.equal(await meals.count(), 5);
   await meals.nth(4).locator("img").waitFor(); // фото переходит в новую запись
   assert.equal((await remoteFood()).length, 5);
-  await shot("4-quick");
+  await sheetsClosed();
+  await shot("4-day");
   await button("Отменить").tap();
   assert.equal((await remoteFood()).length, 4);
 
@@ -386,11 +433,16 @@ async function diary(browser) {
   await button("Предыдущий день").tap();
   await page.getByText("Вчера").waitFor();
   await page.evaluate(() => { failWrite = true; });
-  await button("Вручную").tap();
-  await button("Сохранить").tap();
-  await page.getByText("Добавьте хотя бы один продукт").waitFor();
-  await items.first().locator("input").first().fill("Яблоко");
-  await field(0, 1).fill("52,4");
+  await other("Описать словами");
+  await button("Вписать вручную").tap();
+  await button("Готово").tap(); // ничего не вписали: пустой продукт не остаётся
+  await page.locator(".fd-fields").waitFor({ state: "detached" });
+  assert.equal(await items.count(), 0);
+  assert.equal(await button("Сохранить").isVisible(), false);
+  await button("Вписать вручную").tap();
+  await page.getByLabel("Название продукта").fill("Яблоко");
+  await field(1).fill("52,4");
+  await button("Готово").tap();
   await button("Сохранить").tap();
   await sheetsClosed();
   assert.equal(await dayKcal.textContent(), "52");
@@ -411,9 +463,10 @@ async function diary(browser) {
     await meals.last().tap();
     await items.first().waitFor();
     await noOverflow(width + " meal");
+    await shot(`5-meal-${width}`);
     await closeSheet();
     await sheetsClosed();
-    await button("Настройки ИИ").tap();
+    await settings();
     await key.waitFor();
     await noOverflow(width + " settings");
     await shot(`6-settings-${width}`);
@@ -426,29 +479,29 @@ async function diary(browser) {
 
   // Галерея не открылась (старое Android-приложение отменяет выбор сразу): объясняем и предлагаем вписать вручную.
   await gallery.evaluate(el => { el.click = () => el.dispatchEvent(new Event("cancel")); });
-  await button("Галерея").tap();
+  await other("Выбрать фото");
   await page.getByText("Фото не открылось").waitFor();
   await shot("8-picker");
-  await button("Вписать вручную").tap();
-  await items.first().waitFor();
+  await button("Вписать вручную").last().tap();
+  await page.getByLabel("Что вы съели?").waitFor();
   await closeSheet();
   await sheetsClosed();
   await gallery.evaluate(el => { el.click = () => setTimeout(() => el.dispatchEvent(new Event("cancel")), 800); });
-  await button("Галерея").tap();
+  await other("Выбрать фото");
   await page.waitForTimeout(1000);
   assert.equal(await page.locator(".sheet-wrap").count(), 0, "an ordinary cancel is not an error");
 
   // База молчит, копии на устройстве нет: пустая форма не должна затереть сохранённые цели.
   await page.evaluate(() => { sessionStorage.silent = "1"; localStorage.removeItem("fitness:tester1:cache:meta"); });
   await page.reload();
-  await button("Задать цель на день").tap();
+  await button("Задать цель").tap();
   await page.getByText("Цели ещё загружаются").waitFor();
   await page.evaluate(() => { delete sessionStorage.silent; });
   await page.reload();
   await page.getByText("из 2000 ккал").waitFor();
 
   // Удаление ключа с устройства.
-  await button("Настройки ИИ").tap();
+  await settings();
   await button("Удалить ключ с устройства").tap();
   await page.getByText("Подключите ИИ").waitFor();
   assert.equal(await stored("key:openrouter"), "");
@@ -473,7 +526,7 @@ async function sharing(browser) {
   const guest = await open(browser, "guest", { first: ".fd-key-actions", server: { config: { service: "openrouter", key: KEYS.openrouter }, calls: [] } });
   await guest.page.getByText("«Еда» пока закрыта").waitFor();
   const closed = async where => {
-    for (const name of ["Панель управления", "Настройки ИИ", "Снять еду", "Ввести ключ"]) assert.equal(await guest.button(name).isVisible(), false, where + name);
+    for (const name of ["Итоги недели", "Настройки", "Снять еду", "Ввести ключ"]) assert.equal(await guest.button(name).isVisible(), false, where + name);
     assert.equal(await guest.page.locator(".fd-summary").count(), 0);
   };
   await closed("closed: ");
@@ -498,12 +551,14 @@ async function sharing(browser) {
   assert.equal(await guest.page.getByText("Подключите ИИ").count(), 0);
 
   // Настройки: общий ключ стоит сам, но можно перейти на свой и вернуться.
-  await guest.button("Настройки ИИ").tap();
-  assert.equal(await guest.service.inputValue(), "shared");
+  await guest.settings();
+  assert.equal(await guest.rowOf("Общий ключ").getAttribute("aria-pressed"), "true");
   assert.equal(await guest.key.isVisible(), false);
   await guest.shot("settings");
-  await guest.service.selectOption("google");
+  await guest.rowOf("Свой ключ").tap();
   await guest.key.fill(KEYS.google);
+  await guest.shot("own-key");
+  await guest.noOverflow("own key");
   await guest.button("Сохранить").tap();
   await guest.sheetsClosed();
   await guest.gallery.setInputFiles(guest.photo);
@@ -511,9 +566,9 @@ async function sharing(browser) {
   assert.deepEqual([guest.ai.calls.length, guest.ai.server.calls.length], [1, 1]);
   await guest.button("Сохранить").tap();
   await guest.sheetsClosed();
-  await guest.button("Настройки ИИ").tap();
-  await guest.service.selectOption("shared");
-  await guest.button("Сохранить").tap();
+  await guest.settings();
+  assert.equal(await guest.rowOf("Свой ключ").getAttribute("aria-pressed"), "true");
+  await guest.rowOf("Общий ключ").tap();
   await guest.sheetsClosed();
 
   // Сбой общего ключа чинит владелец; тот же расчёт повторяется под тем же номером, чтобы не платить дважды.
@@ -533,22 +588,27 @@ async function sharing(browser) {
   await guest.button("Закрыть").last().tap();
   await guest.sheetsClosed();
 
-  // Верхняя панель и настройки основного приложения: «Еда» видна, пока доступ открыт. Панель управления — только владельцу.
+  // Верхняя панель и настройки основного приложения: «Еда» видна, пока доступ открыт. Управление — только владельцу.
   const grant = value => guest.page.evaluate(v => remoteWrite("fitnessApp", { "foodAccess/tester1": v }), value);
   await guest.page.goto("https://fitness.invalid/index.html");
   await guest.page.locator("#food-btn").waitFor();
   await guest.page.locator("#splash").waitFor({ state: "detached" });
   await guest.page.locator("#settings-btn").tap();
-  await guest.page.getByText("Еда по фото (тест)").waitFor();
-  assert.equal(await guest.page.getByText("Панель управления").count(), 0);
+  await guest.page.getByText("Калории по фото").waitFor();
+  assert.equal(await guest.page.getByText("Кому открыта «Еда»").count(), 0);
   await guest.closeSheet();
   await guest.sheetsClosed();
   await grant(null);
   await guest.page.locator("#food-btn").waitFor({ state: "hidden" });
   await guest.page.locator("#settings-btn").tap();
   await guest.page.getByText("Выйти").first().waitFor({ state: "attached" });
-  assert.equal(await guest.page.getByText("Еда по фото (тест)").count(), 0);
+  assert.equal(await guest.page.getByText("Калории по фото").count(), 0);
   await guest.shot("main-closed");
+
+  // Управление не для него, даже если знать адрес.
+  await guest.page.goto("https://fitness.invalid/admin.html");
+  await guest.page.getByText("только для владельца").waitFor();
+  assert.equal(await guest.page.locator(".fd-group").count(), 0);
 
   // Доступ закрыли — страница закрыта, хотя свой ключ на телефоне остался.
   await guest.page.goto("https://fitness.invalid/food.html");
@@ -569,7 +629,7 @@ async function sharing(browser) {
       [root + "people/maria1"]: someone, [root + "people/ivan01"]: { name: "", email: "ivan.ivanov.with.a.long.address@example.org", t: Date.now() - 864e5 } } });
   // Главная кнопка вводит общий ключ. Если ключ всё же ввели как свой, после сохранения общим копия уходит с телефона.
   await boss.button("Ввести общий ключ").tap();
-  await boss.page.getByLabel("Расчётов в день на человека").waitFor();
+  await boss.page.getByLabel("Лимит в день").waitFor();
   await boss.closeSheet();
   await boss.sheetsClosed();
   await boss.shot("connect");
@@ -578,8 +638,26 @@ async function sharing(browser) {
   await boss.button("Сохранить").tap();
   await boss.sheetsClosed();
   await boss.page.getByText("Подключите ИИ").waitFor({ state: "detached" });
-  await boss.button("Панель управления, новых запросов: 1").tap();
-  await boss.button("Ввести общий ключ").tap();
+  await boss.button("Настройки. Просят доступ: 1").tap();
+  await boss.rowOf("Управление").getByText("Запросов: 1").waitFor();
+  await boss.shot("menu");
+  await boss.rowOf("Управление").tap();
+  await boss.page.waitForURL("**/admin.html");
+  // «Назад» возвращает на экран дня: меню закрыто, лишнего шага в истории нет.
+  const steps = await boss.page.evaluate(() => history.length);
+  await boss.page.getByRole("link", { name: "Назад" }).tap();
+  await boss.page.waitForURL("**/food.html");
+  await boss.page.locator(".fd-summary").waitFor();
+  await boss.sheetsClosed();
+  assert.equal(await boss.page.evaluate(() => history.state?.overlayDepth || 0), 0);
+  await boss.button("Настройки. Просят доступ: 1").tap();
+  await boss.rowOf("Управление").tap();
+  await boss.page.waitForURL("**/admin.html");
+  assert.equal(await boss.page.evaluate(() => history.length), steps);
+  const sharedRow = boss.page.locator("#view button.fd-row").filter({ hasText: "Общий ключ" });
+  await sharedRow.getByText("Не задано").waitFor();
+  await boss.shot("panel-new");
+  await sharedRow.tap();
   assert.deepEqual(await boss.service.locator("option").allTextContents(), ["OpenRouter", "Google"]);
   await boss.button("Сохранить").tap();
   await boss.page.getByText("Вставьте ключ").waitFor();
@@ -587,34 +665,48 @@ async function sharing(browser) {
   await boss.button("Сохранить").tap();
   await boss.page.getByText("Ключ не подошёл").waitFor();
   await boss.key.fill(KEYS.openrouter);
-  await boss.page.getByLabel("Расчётов в день на человека").fill("12");
+  await boss.page.getByLabel("Лимит в день").fill("12");
   await boss.shot("key");
   await boss.noOverflow("shared key");
   await boss.button("Сохранить").tap();
   await boss.page.getByText("До 12 расчётов в день").waitFor();
   assert.equal(await boss.page.evaluate(k => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes(k), KEYS.openrouter), false, "the shared key is not kept on the phone");
   await boss.page.getByText("maria@example.org").waitFor();
-  await boss.page.getByText("«Еда» открыта: 1 из 3").waitFor();
-  assert.deepEqual(await boss.page.locator(".fd-person strong").allTextContents(), ["Мария", "Алексей", "ivan.ivanov.with.a.long.address@example.org"]);
-  await boss.shot("panel");
-  await boss.page.setViewportSize({ width: 320, height: 640 });
-  await boss.noOverflow("panel 320");
-  await boss.shot("panel-320");
+  const rows = () => boss.page.locator(".ad-users .fd-name").allTextContents(), allowed = () => boss.page.evaluate(() => Object.keys(remoteRead("fitnessApp/foodAccess") || {}).sort());
+  const ivan = "ivan.ivanov.with.a.long.address@example.org";
+  assert.deepEqual(await rows(), ["Алексей", ivan]);
+  assert.equal(await boss.page.getByRole("searchbox").isVisible(), false, "a short list needs no search");
+  await boss.page.getByText("Общий ключ сохранён").waitFor({ state: "hidden" });
+  for (const [width, height] of [[390, 844], [320, 640], [1280, 800]]) {
+    await boss.page.setViewportSize({ width, height });
+    await boss.noOverflow("panel " + width);
+    await boss.shot("panel-" + width);
+  }
   await boss.page.setViewportSize({ width: 390, height: 844 });
   await boss.button("Разрешить: maria@example.org").tap();
-  await boss.page.getByText("Запросы доступа").waitFor({ state: "detached" });
-  await boss.page.getByText("«Еда» открыта: 2 из 3").waitFor();
+  await boss.page.getByText("Просят доступ").waitFor({ state: "hidden" });
+  assert.deepEqual(await allowed(), ["maria1"]);
   assert.equal((await boss.page.evaluate(() => remoteRead("fitnessApp/foodAccess/maria1"))).email, someone.email);
   const toggle = email => boss.page.getByRole("checkbox", { name: "Доступ к «Еде»: " + email });
-  const ivan = "ivan.ivanov.with.a.long.address@example.org";
   assert.deepEqual([await toggle(someone.email).isChecked(), await toggle(ivan).isChecked()], [true, false]);
-  await toggle(ivan).tap(); // открыть можно любому, запрос не нужен
-  await boss.page.getByText("«Еда» открыта: 3 из 3").waitFor();
-  assert.equal((await boss.page.evaluate(() => remoteRead("fitnessApp/foodAccess/ivan01"))).email, ivan);
+  // Открыть можно любому, запрос не нужен.
+  await toggle(ivan).tap();
+  await boss.page.waitForFunction(() => remoteRead("fitnessApp/foodAccess/ivan01"));
   await boss.shot("users");
+  // Людей стало много — появляется поиск.
+  await boss.page.evaluate(() => remoteWrite("fitnessApp", Object.fromEntries(Array.from({ length: 7 }, (_, i) => ["people/guest" + i, { name: "Гость " + i, email: `guest${i}@example.org`, t: 1 }]))));
+  const search = boss.page.getByRole("searchbox", { name: "Имя или почта" });
+  await search.fill("МАРИЯ");
+  assert.deepEqual(await rows(), ["Мария"]);
+  await search.fill("никто");
+  await boss.page.getByText("Никого не нашлось").waitFor();
+  await search.fill("");
+  assert.equal((await rows()).length, 10);
+  await boss.shot("many");
+  assert.equal((await boss.page.evaluate(() => remoteRead("fitnessApp/foodAccess/ivan01"))).email, ivan);
   await toggle(someone.email).tap();
-  await boss.page.getByText("«Еда» открыта: 2 из 3").waitFor();
-  assert.equal(await boss.page.evaluate(() => remoteRead("fitnessApp/foodAccess/maria1")), null);
+  await boss.page.waitForFunction(() => !remoteRead("fitnessApp/foodAccess/maria1"));
+  assert.deepEqual(await allowed(), ["ivan01"]);
   await boss.page.evaluate(() => { failWrite = true; });
   await toggle(ivan).tap();
   await boss.page.getByText("Не получилось").waitFor();
@@ -623,14 +715,37 @@ async function sharing(browser) {
   await boss.button("Отклонить: maria@example.org").tap();
   await boss.page.getByText("Не получилось").waitFor();
   await boss.page.evaluate(() => { failWrite = false; });
-  await boss.button("Изменить").tap();
+  await sharedRow.tap();
   assert.match(await boss.key.getAttribute("placeholder"), /good$/);
+  await boss.more();
   await boss.model.selectOption("google/gemini-4-carbon");
+  await boss.shot("key-more");
+  await boss.noOverflow("shared key, all options");
   await boss.button("Сохранить").tap();
-  await boss.page.getByText("google/gemini-4-carbon").waitFor();
-  assert.equal(boss.ai.server.config.limit, 12);
-  await boss.closeSheet();
   await boss.sheetsClosed();
+  assert.deepEqual([boss.ai.server.config.model, boss.ai.server.config.limit], ["google/gemini-4-carbon", 12]);
+  // Удаление общего ключа: только после вопроса.
+  const kept = boss.ai.server.config;
+  await sharedRow.tap();
+  await boss.button("Удалить общий ключ").tap();
+  await boss.button("Удалить").tap();
+  await sharedRow.getByText("Не задано").waitFor();
+  assert.equal(boss.ai.server.config, null);
+  await boss.sheetsClosed();
+  boss.ai.server.config = kept;
+  // Сервер не ответил: видно почему, и можно повторить.
+  await boss.page.route("**/status", route => route.abort());
+  await boss.page.reload();
+  await boss.page.getByText("Нет связи").waitFor();
+  await toggle(ivan).waitFor();
+  await boss.page.unroute("**/status");
+  await sharedRow.tap();
+  await sharedRow.getByText("OpenRouter …good").waitFor();
+  await boss.page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+  await boss.shot("panel-light");
+  await boss.page.getByRole("link", { name: "Назад" }).tap();
+  await boss.page.waitForURL("**/food.html");
+  await boss.page.locator(".fd-summary").waitFor();
   await boss.gallery.setInputFiles(boss.photo);
   await boss.items.nth(1).waitFor();
   await boss.button("Сохранить").tap();
@@ -641,11 +756,16 @@ async function sharing(browser) {
   await boss.page.locator("#food-btn").waitFor();
   await boss.page.locator("#splash").waitFor({ state: "detached" });
   await boss.page.locator("#settings-btn").tap();
-  await boss.page.getByText("Панель управления").waitFor();
+  await boss.page.getByText("Кому открыта «Еда»").waitFor();
   await boss.shot("settings-row");
-  await boss.page.getByText("Панель управления").tap();
-  await boss.page.getByText("«Еда» открыта: 2 из 3").waitFor();
-  assert.equal(new URL(boss.page.url()).search, "", "a reload does not open the panel again");
+  await boss.page.getByText("Кому открыта «Еда»").tap();
+  await boss.page.waitForURL("**/admin.html");
+  await toggle(ivan).waitFor();
+  await boss.page.getByRole("link", { name: "Назад" }).tap();
+  await boss.page.waitForURL("https://fitness.invalid/#/settings");
+  await boss.page.evaluate(() => { sessionStorage.guest = "1"; });
+  await boss.page.goto("https://fitness.invalid/admin.html");
+  await boss.page.getByText("Войдите в аккаунт владельца").waitFor();
   assert.deepEqual(boss.errors, []);
 
   // Итоги недели.
@@ -682,17 +802,17 @@ async function sharing(browser) {
   await week.page.waitForFunction(() => !history.state?.overlayDepth); // закрытый лист ещё откатывает историю
   week.ai.native = week.photo.buffer;
   await week.page.goto("https://fitness.invalid/food.html?photo");
-  await week.status.getByText("нужен ключ ИИ").waitFor();
+  await week.status.getByText("нужен ключ").waitFor();
   assert.equal(await week.page.locator(".fd-photo").isVisible(), true);
   assert.deepEqual(week.errors, []);
 }
 
 /** Один сервис на своей странице: свой ключ, свой запрос, своя цена, понятные ошибки. */
 async function connection(browser, name) {
-  const { page, ai, errors, photo, button, items, total, status, gallery, key, service, model, closeSheet, sheetsClosed, stored, shot } = await open(browser, name);
+  const { page, ai, errors, photo, button, items, field, settings, other, more, total, status, gallery, key, service, model, closeSheet, sheetsClosed, stored, shot } = await open(browser, name);
   const imageSize = data => page.evaluate(async src => { const img = new Image(); img.src = src; await img.decode(); return [img.naturalWidth, img.naturalHeight]; }, "data:image/jpeg;base64," + data);
   const connect = async (id, wrong) => {
-    await button("Настройки ИИ").tap();
+    await settings();
     if (wrong) { // вид ключа сам выбирает сервис
       await key.fill(wrong);
       assert.equal(await service.inputValue(), id);
@@ -705,12 +825,11 @@ async function connection(browser, name) {
     await button("Сохранить").tap();
     await sheetsClosed();
   };
-  const estimate = async cost => {
+  const estimate = async () => {
     ai.reply = LUNCH;
     await gallery.setInputFiles(photo);
     await items.nth(1).waitFor();
     assert.equal(await total.textContent(), "508 ккал");
-    assert.match(await status.textContent(), cost);
     await closeSheet();
     await button("Закрыть").last().tap();
     await sheetsClosed();
@@ -748,7 +867,7 @@ async function connection(browser, name) {
   let call;
   if (name === "google") {
     await connect("google", "AIza-test-bad");
-    call = await estimate(/gemini-helium, около 0,0090 \$/);
+    call = await estimate();
     assert.equal(call.path, "/v1beta/models/gemini-helium:generateContent");
     assert.equal(call.body.generationConfig.responseFormat.text.mimeType, "APPLICATION_JSON");
     assert.deepEqual(call.body.generationConfig.responseFormat.text.schema.required, ["is_food", "title", "items", "comment"]);
@@ -762,14 +881,17 @@ async function connection(browser, name) {
   if (name === "claude") {
     // Память браузера заполнена: не говорим, что всё сохранено.
     await page.evaluate(() => { window.realSet = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (this === localStorage) throw new Error("quota"); realSet.call(this, k, v); }; });
-    await button("Настройки ИИ").tap();
+    await settings();
     await key.fill(KEYS.claude);
     await button("Сохранить").tap();
     await page.getByText("сохранить его на устройстве не удалось").waitFor();
     await closeSheet();
     await sheetsClosed();
-    await button("Вручную").tap();
-    await items.first().locator("input").first().fill("Яблоко");
+    await other("Описать словами");
+    await button("Вписать вручную").tap();
+    await page.getByLabel("Название продукта").fill("Яблоко");
+    await field(1).fill("52");
+    await button("Готово").tap();
     await page.evaluate(() => { failWrite = true; });
     await button("Сохранить").tap();
     await page.getByText("Память браузера заполнена").waitFor();
@@ -778,7 +900,7 @@ async function connection(browser, name) {
     errors.splice(0, errors.length, ...errors.filter(e => !e.startsWith("save meal")));
 
     await connect("claude", "sk-ant-test-bad");
-    call = await estimate(/claude-opus-5-6, около 0,022 \$/);
+    call = await estimate();
     assert.equal(call.body.model, "claude-opus-5-6");
     assert.equal(call.body.output_config.format.type, "json_schema");
     assert.equal(call.body.fallbacks, "default");
@@ -787,11 +909,12 @@ async function connection(browser, name) {
     assert.deepEqual(await imageSize(call.body.messages[0].content[0].source.data), [1280, 960]);
     await failures(common);
     await withoutSchema();
-    await button("Настройки ИИ").tap();
+    await settings();
+    await more();
     await model.selectOption("claude-haiku-5-5");
     await button("Сохранить").tap();
     await sheetsClosed();
-    call = await estimate(/claude-haiku-5-5/);
+    call = await estimate();
     assert.equal(call.body.model, "claude-haiku-5-5");
     assert.equal(call.body.fallbacks, undefined);
   }
@@ -803,7 +926,7 @@ async function connection(browser, name) {
     ai.offlineList = true;
     await connect("openrouter");
     ai.offlineList = false;
-    call = await estimate(/google\/gemini-helium, около 0,0083 \$/);
+    call = await estimate();
     assert.equal(call.body.model, "google/gemini-helium");
     assert.equal(call.body.response_format.json_schema.strict, true);
     assert.deepEqual(call.body.provider, { require_parameters: true });
@@ -821,13 +944,15 @@ async function connection(browser, name) {
     await sheetsClosed();
 
     // Модель из полного списка запоминается; у каждого сервиса остаются свои ключ и модель.
-    await button("Настройки ИИ").tap();
+    await settings();
+    await more();
     await model.locator("optgroup").nth(1).waitFor({ state: "attached" });
     await model.selectOption("acme/vision:free");
     await button("Сохранить").tap();
     await sheetsClosed();
-    assert.equal((await estimate(/acme\/vision:free/)).body.model, "acme/vision:free");
-    await button("Настройки ИИ").tap();
+    assert.equal((await estimate()).body.model, "acme/vision:free");
+    await settings();
+    await more();
     await service.selectOption("claude");
     assert.equal(await model.inputValue(), "claude-opus-5-6");
     assert.match(await key.getAttribute("placeholder"), /good$/);

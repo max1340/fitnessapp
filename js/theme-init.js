@@ -11,6 +11,16 @@ try {
   }, { passive: false });
 } catch (e) {}
 
+// iPhone, приложение с домашнего экрана: iOS сообщает странице высоту без строки состояния (WebKit 313800).
+try {
+  var fitView = function () {
+    var gap = screen.height - innerHeight;
+    document.documentElement.classList.toggle("short-view", !!navigator.standalone && innerWidth < innerHeight && gap > 40 && gap < 80);
+  };
+  addEventListener("resize", fitView);
+  fitView();
+} catch (e) {}
+
 try {
   var st = JSON.parse(localStorage.getItem("fitness:device:prefs") || "{}");
   var t = st.theme || "dark";

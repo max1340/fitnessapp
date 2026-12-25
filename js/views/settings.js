@@ -588,7 +588,7 @@ export function openSettings() {
     const goTo = (title, sub, url) => row(title, sub, h("span", { class: "stg-chevron" }, icon("chevronRight", 18)), () => location.assign(url));
     // Тестовая страница открывается каждый день, поэтому стоит вне сворачиваемых разделов. Видна тем, кому её открыл владелец.
     const foodCard = food.foodOpen?.() === false ? [] : [h("div", { class: "stg-card" }, goTo(F.menuTitle, F.menuSub, "food.html"),
-      food.access.admin ? goTo(F.adminTitle, F.adminSub, "food.html?admin") : null)];
+      food.access.admin ? goTo(F.adminTitle, F.adminSub, "admin.html") : null)];
     wrap.append(
       profileCard,
       ...foodCard,

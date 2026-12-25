@@ -1,25 +1,16 @@
 // Лист приёма пищи: новый по фото, новый по описанию, незаконченный расчёт или уже записанный.
-import { h, clear, icon, iconBtn, sheet, toast, dismissUndo, confirmDialog, haptic, parseNum, fmtNum } from "./ui.js";
+// Сразу видно только название и калории; числа каждого продукта открываются нажатием на его строку.
+import { h, clear, icon, sheet, toast, dismissUndo, confirmDialog, haptic } from "./ui.js";
 import { uid } from "./store.js";
 import { storageWarning } from "./db.js";
 import { FOOD_PREFIX, NUTRIENTS, cleanItem, isEmptyItem, scaleItem, portionOf, totals } from "./food.js";
 import { preparePhoto } from "./foodPhotos.js";
 import { addJob, ask, closeView, dropJob, isRunning, run } from "./foodJobs.js";
 import { openAiSettings, keyActions } from "./foodSettings.js";
+import { group, macroGrid, numberRow, row } from "./foodList.js";
 import { foodStrings } from "./foodStrings.js";
 
 const PORTIONS = [[0.5, "½"], [1, "1"], [1.5, "1½"], [2, "2"]];
-
-export const macros = (S, sum) => `${S.P} ${fmtNum(sum.p)} · ${S.F} ${fmtNum(sum.f)} · ${S.C} ${fmtNum(sum.c)}`;
-
-export function numberField(label, value, onInput) {
-  const input = h("input", { type: "text", inputmode: "decimal", autocomplete: "off", placeholder: "0", value: value ? fmtNum(value) : "" });
-  // Как в подходах тренировки: выделяем сразу и ещё раз после касания, но набор отменяет второе выделение.
-  let timer = null;
-  input.addEventListener("focus", () => { input.select(); clearTimeout(timer); timer = setTimeout(() => input.select(), 0); });
-  input.addEventListener("input", () => { clearTimeout(timer); onInput(Math.max(0, parseNum(input.value) ?? 0)); });
-  return { input, set: v => { input.value = v ? fmtNum(v) : ""; }, el: h("label", { class: "field mini" }, h("span", {}, label), input) };
-}
 
 /** app: { day(), save(meal), remove(meal), thumb(id, cls), keepThumb(id, blob) }. Без meal, file и job — описание словами. */
 export function openMeal({ meal = null, file = null, job = null }, app) {
@@ -28,46 +19,54 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
   const isNew = !meal, byText = isNew && !file && !job?.base64;
   const draft = meal ? { ...meal, items: meal.items.map(it => ({ ...it })) }
     : { id: job?.id || FOOD_PREFIX + uid(), t: job?.t ?? app.day(), title: job?.title || "", comment: "", model: "", aiKcal: null, items: (job?.items || []).map(cleanItem) };
-  let preparing = !!file, photoError = false, cost = null, notFood = false, renamed = !!job?.title, shown = null, sh = null;
+  let preparing = !!file, photoError = false, notFood = false, renamed = !!job?.title, shown = null, sh = null;
   let whole = null, portion = 1; // продукты целой порции, пока выбрана другая
   const busy = () => preparing || isRunning(job);
+  const button = (label, cls, onclick) => h("button", { class: "btn " + cls, type: "button", onclick }, label);
 
   const image = file ? h("img", { class: "fd-photo", alt: S.photoAlt, hidden: true }) : app.thumb(draft.id, "fd-photo");
+  const shot = h("div", { class: "fd-shot" }, image);
   const status = h("div", { class: "fd-status", role: "status" });
-  const titleInput = h("input", { type: "text", maxlength: 80, autocomplete: "off", placeholder: S.untitled });
-  titleInput.addEventListener("input", () => { draft.title = titleInput.value; renamed = !!draft.title.trim(); });
-  const portions = h("div", { class: "fd-portions", role: "group", "aria-label": S.portion }, h("span", { class: "small muted" }, S.portion),
-    ...PORTIONS.map(([k, label]) => h("button", { class: "btn small", type: "button", dataset: { k }, onclick: () => setPortion(k) }, label)));
-  const itemsBox = h("div", { class: "fd-items" });
-  const scaleHint = h("p", { class: "small muted" }, S.scaleHint);
-  const totalLine = h("p", { class: "fd-total" });
-  const hintInput = h("input", { type: "text", maxlength: 300, autocomplete: "off", placeholder: byText ? S.describePlaceholder : S.hintPlaceholder, value: job?.hint || "" });
-  hintInput.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); analyze(); } });
-  const recalcBtn = h("button", { class: "btn" + (byText ? " primary" : ""), type: "button", onclick: () => analyze() }, icon("refresh", 18), byText ? S.count : S.recalc);
-  const refine = h("div", { class: "fd-refine" + (byText ? " first" : "") }, h("label", { class: "field" }, h("span", {}, byText ? S.describeLabel : S.hintLabel), hintInput), recalcBtn);
-  const saveBtn = h("button", { class: "btn primary grow", type: "button", onclick: save }, S.save);
-  const removeBtn = h("button", { class: "btn danger-ghost", type: "button", onclick: () => {
+
+  const title = h("textarea", { class: "fd-title", rows: 1, maxlength: 80, autocomplete: "off", placeholder: S.untitled, "aria-label": S.titleLabel });
+  title.addEventListener("input", () => { draft.title = title.value.replace(/\s+/g, " "); renamed = !!draft.title.trim(); fitTitle(); paint(); });
+  title.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); title.blur(); } });
+  const total = h("p", { class: "fd-total" });
+  const macros = h("div", {});
+  const portions = h("div", { class: "fd-seg", role: "group", "aria-label": S.portion },
+    PORTIONS.map(([k, label]) => h("button", { type: "button", dataset: { k }, onclick: () => setPortion(k) }, label)));
+  const itemsBox = h("div", {});
+  const form = h("div", { class: "stack" }, h("div", { class: "fd-result" }, title, total, macros),
+    group(h("div", { class: "fd-row" }, h("span", { class: "grow" }, S.portion), portions)), itemsBox);
+
+  // Слова человека: описание вместо снимка или уточнение, если на снимке не видно еды.
+  const words = (value, submit, attrs) => {
+    const input = h("textarea", { rows: 3, maxlength: 300, autocomplete: "off", value, ...attrs });
+    input.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); submit(); } });
+    return input;
+  };
+  const askText = byText ? S.describeLabel : S.whatLabel;
+  const hintInput = words(job?.hint || "", analyze, { placeholder: S.describePlaceholder, "aria-label": askText });
+  const askBox = h("div", { class: "stack fd-ask" }, h("h2", {}, askText), hintInput, button(S.count, "primary", analyze));
+  const refineRow = group(row(S.refine, refine, { lead: icon("pencil", 20), mark: null }));
+
+  const manualBtn = button(S.manualLong, "fd-quiet", addItem);
+  const removeBtn = button(S.remove, "fd-quiet fd-danger", () => {
     if (meal) app.remove(meal); else dropJob(job.id);
     sh.close();
-  } }, S.remove);
-  const actions = h("div", { class: "row gap" }, removeBtn, saveBtn);
-  const form = h("div", { class: "stack" },
-    h("label", { class: "field" }, h("span", {}, S.titleLabel), titleInput),
-    portions, itemsBox, scaleHint,
-    h("button", { class: "btn", type: "button", onclick: () => {
-      touched();
-      draft.items.push(cleanItem({}));
-      paintItems();
-      itemsBox.lastElementChild.querySelector("input").focus();
-    } }, icon("plus", 18), S.addItem),
-    totalLine);
+  });
+  const saveBtn = button(S.save, "primary", save);
+  const foot = h("div", { class: "fd-foot" }, saveBtn);
 
   const filledItems = () => draft.items.map(cleanItem).filter(it => !isEmptyItem(it));
   const snapshot = () => JSON.stringify([draft.title, filledItems()]);
+  const initial = snapshot();
 
-  function paintPortions() {
-    portions.hidden = !filledItems().length;
-    for (const btn of portions.querySelectorAll("button")) btn.setAttribute("aria-pressed", String(Number(btn.dataset.k) === portion));
+  /** Название переносится на вторую строку. Новые браузеры растягивают поле сами (field-sizing в food.css). */
+  function fitTitle() {
+    if (globalThis.CSS?.supports?.("field-sizing", "content")) return;
+    title.style.height = "0";
+    title.style.height = title.scrollHeight + "px";
   }
 
   function setPortion(k) {
@@ -79,89 +78,91 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
   }
 
   /** Правка руками: введённые числа и есть новая целая порция. */
-  function touched() { whole = null; portion = 1; paintPortions(); }
+  function touched() { whole = null; portion = 1; }
 
-  function paintTotal() {
-    const sum = totals(draft.items);
-    clear(totalLine).append(h("span", {}, S.total), h("strong", {}, `${sum.kcal} ${S.kcal}`), h("small", { class: "muted" }, macros(S, sum)));
-    paintPortions();
+  function addItem() {
+    const item = cleanItem({});
+    draft.items.push(item);
+    editItem(item, true);
   }
 
-  function itemCard(item) {
-    let base = { ...item };
+  /** Числа одного продукта. Закрыть лист — значит согласиться с ними, поэтому отдельного сохранения нет. */
+  function editItem(item, fresh = false) {
+    let base = { ...item }, removed = false;
+    const before = JSON.stringify(item), fields = {};
     const name = h("input", { type: "text", maxlength: 80, autocomplete: "off", value: item.name, placeholder: S.itemName, "aria-label": S.itemName });
-    name.addEventListener("input", () => { item.name = name.value; touched(); });
-    const fields = {};
-    const nutrient = (key, label) => fields[key] = numberField(label, item[key], v => {
-      item[key] = v;
-      base = { ...item };
-      touched();
-      paintTotal();
-    });
-    fields.grams = numberField(`${S.weight}, ${S.g}`, item.grams, v => {
+    name.addEventListener("input", () => { item.name = name.value; });
+    const nutrient = (key, label, unit) => fields[key] = numberRow(label, unit, item[key], v => { item[key] = v; base = { ...item }; });
+    fields.grams = numberRow(S.weight, S.g, item.grams, v => {
       const scaled = scaleItem(base, v);
       for (const k of NUTRIENTS) { item[k] = scaled[k]; fields[k].set(scaled[k]); }
       item.grams = v;
-      touched();
-      paintTotal();
     });
-    nutrient("kcal", S.kcal); nutrient("p", S.P); nutrient("f", S.F); nutrient("c", S.C);
-    return h("div", { class: "fd-item" },
-      h("div", { class: "row gap" }, name, iconBtn("trash", S.removeItem, () => {
-        draft.items.splice(draft.items.indexOf(item), 1);
-        touched();
+    nutrient("kcal", S.calories, S.kcal); nutrient("p", S.protein, S.g); nutrient("f", S.fat, S.g); nutrient("c", S.carbs, S.g);
+    const one = sheet(h("div", { class: "stack fd-form" },
+      group(h("div", { class: "fd-row" }, name)),
+      group(["grams", ...NUTRIENTS].map(k => fields[k].el), { note: fresh ? null : S.scaleHint, cls: "fd-fields" }),
+      button(S.done, "primary", () => one.close()),
+      fresh ? null : button(S.removeItem, "fd-quiet fd-danger", () => { removed = true; one.close(); })), {
+      title: S.itemTitle,
+      onClose: () => {
+        const i = draft.items.indexOf(item);
+        if (i >= 0 && (removed || isEmptyItem(cleanItem(item)))) draft.items.splice(i, 1);
+        if (removed || JSON.stringify(item) !== before) touched();
         paintItems();
-      })),
-      h("div", { class: "fd-fields" }, ["grams", ...NUTRIENTS].map(k => fields[k].el)));
+      }
+    });
+    if (fresh) name.focus({ preventScroll: true });
   }
 
   function paintItems() {
-    clear(itemsBox).append(...draft.items.map(itemCard));
-    scaleHint.hidden = !draft.items.length;
-    paintTotal();
+    const sum = totals(draft.items);
+    clear(total).append(h("strong", {}, String(sum.kcal), h("small", {}, ` ${S.kcal}`)));
+    clear(macros).append(macroGrid(sum));
+    for (const btn of portions.children) btn.setAttribute("aria-pressed", String(Number(btn.dataset.k) === portion));
+    clear(itemsBox).append(group([...draft.items.map(item => row(item.name || S.itemTitle, () => editItem(item),
+      { sub: item.grams ? `${Math.round(item.grams)} ${S.g}` : "", value: `${Math.round(item.kcal)} ${S.kcal}`, cls: "fd-item" })),
+    row(S.addItem, addItem, { lead: icon("plus", 20), mark: null })], { title: S.items, note: draft.comment }));
+    paint();
   }
 
-  function paintStatus() {
-    const wait = busy(), error = photoError ? { code: "photo" } : job?.error, lines = [];
-    const button = (label, onclick) => h("button", { class: "btn small", type: "button", onclick }, label);
-    if (wait) lines.push(h("p", { class: "fd-busy" }, icon("refresh", 18), draft.items.length ? S.recalculating : S.thinking));
+  /** Что сейчас показать: ожидание, ошибку, вопрос «что вы съели» или готовый расчёт. */
+  function paint() {
+    const wait = busy(), has = filledItems().length > 0, error = photoError ? { code: "photo" } : job?.error, lines = [];
+    if (wait) lines.push(h("p", { class: "fd-busy" }, icon("refresh", 18), has ? S.recalculating : S.thinking), has ? null : h("p", { class: "small muted" }, S.canClose));
     else if (error?.code === "nokey") lines.push(h("p", {}, S.needKey), keyActions(retry));
     else if (error) {
-      lines.push(h("p", { class: "fd-error" }, S.errors[error.code] || S.errors.request),
-        error.detail ? h("p", { class: "small muted" }, error.detail) : null,
-        job ? h("div", { class: "row gap" }, button(S.retry, retry),
-          ["key", "denied", "model", "credit"].includes(error.code) ? button(S.aiTitle, () => openAiSettings(retry)) : null) : null);
-    } else {
-      if (notFood) lines.push(h("p", {}, byText ? S.notFoodText : S.notFood));
-      else if (draft.comment) lines.push(h("p", {}, draft.comment));
-      const sum = totals(draft.items).kcal;
-      const facts = [draft.aiKcal !== null && !notFood && (!isNew || draft.aiKcal !== sum) ? S.aiSaid(draft.aiKcal) : "",
-        cost !== null ? S.cost(draft.model, fmtNum(cost < 0.01 ? cost.toFixed(4) : cost.toFixed(3))) : ""].filter(Boolean);
-      if (facts.length) lines.push(h("p", { class: "small muted" }, facts.join(". ")));
-    }
+      lines.push(h("p", {}, S.errors[error.code] || S.errors.request), error.detail ? h("p", { class: "small muted" }, error.detail) : null,
+        job ? h("div", { class: "row gap" }, button(S.retry, "small", retry),
+          ["key", "denied", "model", "credit"].includes(error.code) ? button(S.settings, "small", () => openAiSettings(retry)) : null) : null);
+    } else if (notFood) lines.push(h("p", {}, byText ? S.notFoodText : S.notFood));
     clear(status).append(...lines.filter(Boolean));
     status.hidden = !status.childElementCount;
-    // Пока первого ответа нет, править нечего. При пересчёте форма остаётся видна, но не меняется.
-    form.hidden = actions.hidden = wait && !filledItems().length;
-    form.inert = wait;
-    refine.hidden = byText ? form.hidden : !job || form.hidden;
-    recalcBtn.disabled = hintInput.disabled = saveBtn.disabled = wait;
+    shot.classList.toggle("busy", wait);
+
+    form.hidden = !has;
+    form.inert = wait; // при пересчёте числа видны, но не меняются
+    askBox.hidden = wait || has || !(byText || (job && !error));
+    refineRow.hidden = wait || !has || !job;
+    manualBtn.hidden = has || wait;
     removeBtn.hidden = isNew && !job?.error;
+    foot.hidden = !has || (!isNew && snapshot() === initial); // в сохранённой записи кнопка появляется вместе с правкой
+    saveBtn.disabled = wait;
+    if (has) fitTitle();
   }
 
   function apply(answer) {
     shown = answer;
     notFood = !answer.isFood;
-    cost = answer.cost;
     draft.comment = answer.comment;
     draft.model = answer.model;
     if (answer.isFood) {
       draft.items = answer.items.map(cleanItem);
       if (!renamed) draft.title = answer.title || draft.title;
       draft.aiKcal = totals(answer.items).kcal;
-      titleInput.value = draft.title;
+      title.value = draft.title;
       hintInput.value = "";
-      whole = null; portion = 1;
+      touched();
       haptic("success");
     }
     paintItems();
@@ -172,7 +173,7 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
       if (sh.closed) return;
       if (job.answer && job.answer !== shown) apply(job.answer);
       if (job.error) haptic("error");
-      paintStatus();
+      paint();
     },
     touched: () => !busy() && filledItems().length > 0
   };
@@ -184,7 +185,21 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
       if (!hint) { haptic("error"); toast(S.describeFirst); hintInput.focus(); return; }
       job = addJob({ id: draft.id, t: draft.t, base64: "", view });
     }
+    hintInput.blur(); // клавиатура закрывала бы ответ
     ask(job, { hint, items: filledItems(), title: renamed ? draft.title.trim() : "" });
+  }
+
+  /** Поправить готовый расчёт словами: ИИ пересчитает с учётом уточнения. */
+  function refine() {
+    const submit = () => {
+      if (!input.value.trim()) { input.focus(); return; }
+      hintInput.value = input.value;
+      one.close();
+      analyze();
+    };
+    const input = words(hintInput.value, submit, { placeholder: S.hintPlaceholder, "aria-label": S.hintLabel });
+    const one = sheet(h("div", { class: "stack fd-form" }, input, button(S.recalc, "primary", submit)), { title: S.hintLabel });
+    input.focus({ preventScroll: true });
   }
 
   function retry() {
@@ -194,9 +209,8 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
 
   function save() {
     const items = filledItems();
-    if (!items.length) { haptic("error"); toast(S.needItem); return; }
-    const title = draft.title.trim() || items.map(it => it.name).filter(Boolean).slice(0, 3).join(", ").slice(0, 80);
-    app.save({ ...draft, title, items });
+    const name = draft.title.trim() || items.map(it => it.name).filter(Boolean).slice(0, 3).join(", ").slice(0, 80);
+    app.save({ ...draft, title: name, items });
     if (job) dropJob(job.id);
     haptic("success");
     toast(storageWarning() ? S.storageFull : navigator.onLine ? S.saved : S.savedOffline);
@@ -207,7 +221,7 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
   async function takePhoto() {
     const ready = await preparePhoto(file).catch(() => null);
     preparing = false;
-    if (!ready) { photoError = true; if (!sh.closed) paintStatus(); else toast(S.errors.photo); return; }
+    if (!ready) { photoError = true; if (!sh.closed) paint(); else toast(S.errors.photo); return; }
     app.keepThumb(draft.id, ready.thumb);
     image.src = `data:image/jpeg;base64,${ready.base64}`;
     image.hidden = false;
@@ -215,9 +229,8 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
     ask(job, { hint: "", items: [], title: "" });
   }
 
-  const initial = snapshot();
-  sh = sheet(h("div", { class: "stack fd-sheet" }, image, byText ? refine : null, status, form, byText ? null : refine, actions), {
-    title: isNew ? S.newMeal : S.meal, full: true,
+  sh = sheet(h("div", { class: "stack fd-sheet" }, shot, status, form, askBox, refineRow, manualBtn, removeBtn, foot), {
+    title: isNew ? S.newMeal : S.meal, full: true, bodyClass: "fd-body",
     beforeClose: async () => {
       if (busy()) return true; // досчитается и запишется само
       const same = snapshot() === initial;
@@ -231,11 +244,11 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
       if (job) closeView(job);
     }
   });
-  titleInput.value = draft.title;
-  if (byText && !draft.items.length) draft.items.push(cleanItem({}));
+  sh.el.classList.add("fd-meal-sheet"); // название блюда крупно стоит ниже, второй заголовок не нужен
+  title.value = draft.title;
   if (job) { job.view = view; if (job.base64) image.src = `data:image/jpeg;base64,${job.base64}`; }
   paintItems();
-  paintStatus();
   if (job && !job.error && !isRunning(job)) view.update();
   if (file) takePhoto();
+  else if (byText && !job) hintInput.focus({ preventScroll: true });
 }

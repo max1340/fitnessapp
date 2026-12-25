@@ -14,6 +14,8 @@ import { sharedState } from "../shell.js";
 import { ensureExerciseInStore, PROGRAM_TEMPLATES } from "./programs.js";
 import { pickExercise, openExerciseForm } from "./exercises.js";
 import { applyTheme } from "./settings.js";
+import { foodStrings } from "../foodStrings.js";
+import * as food from "../foodServer.js";
 import { mapMuscleToZones, movement, LEG_ZONES } from "../bodyMap.js";
 
 const tr = (ru, en) => isEn() ? en : ru;
@@ -2292,12 +2294,17 @@ export function renderDesktopSettings() {
     )
   );
 
-  secAccount.append(rowUser, delAccBtn);
+  const S = foodStrings();
+  const rowAdmin = food.access.admin ? h("div", { class: "row" },
+    h("span", { class: "lab" }, h("b", {}, S.adminTitle), h("span", {}, S.adminSub)),
+    h("button", { type: "button", class: "btnGhost", onclick: () => location.assign("admin.html") }, S.adminOpen)) : "";
+
+  secAccount.append(rowUser, rowAdmin, delAccBtn);
 
   formsCol.append(secAppearance, secWorkout, secBody, secData, secApp, secAccount);
   cols.append(navBox, formsCol);
   container.append(topbar, cols);
-  return liveView(container, () => stable([state.settings, state.user]), renderDesktopSettings);
+  return liveView(container, () => stable([state.settings, state.user, food.access.admin]), renderDesktopSettings);
 }
 
 /* ==========================================================================

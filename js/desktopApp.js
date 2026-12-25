@@ -258,6 +258,7 @@ async function bootDesktop() {
   // Таймер live-полосы активной сессии
   liveStripTimer = setInterval(updateLiveStrip, 1000);
 
+  food.onAccess?.(() => viewContainer.firstElementChild?.refresh?.()); // строка «Управление» в настройках владельца
   // Слушатель состояния хранилища
   subscribe(() => {
     applyTheme();
@@ -277,7 +278,7 @@ async function bootDesktop() {
   const user = await waitForInitialAuth();
   if (user) {
     activateUserSession(user);
-    food.introduce?.(user);
+    food.watchAccess?.(user);
     await init();
     updateUserInfo();
     updateSyncStatus();
@@ -293,7 +294,7 @@ async function bootDesktop() {
       location.replace("./?login=1" + location.hash);
     } else if (state.user?.uid !== u.uid) {
       activateUserSession(u);
-      food.introduce?.(u);
+      food.watchAccess?.(u);
       await init();
       updateUserInfo();
       updateSyncStatus();
