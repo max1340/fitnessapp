@@ -2,13 +2,18 @@ package com.max1340.fitnessapp;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -16,7 +21,11 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 public class MainActivity extends Activity {
+    private static final String HOST = "fitnessapp-8wn7.onrender.com";
+    private static final int GALLERY = 1, CAMERA = 2;
+
     private WebView webView;
+    private ValueCallback<Uri[]> fileCallback; // the page waits for this answer: without it the next tap is ignored
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -56,25 +65,69 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                // Keep all navigation inside the webview
-                return false;
-            }
-
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return false;
+                return openOutside(request.getUrl());
             }
         });
 
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                answerFileChooser(null);
+                fileCallback = callback;
+                try {
+                    if (params.isCaptureEnabled()) openCamera();
+                    else startActivityForResult(params.createIntent(), GALLERY);
+                    return true;
+                } catch (ActivityNotFoundException | SecurityException e) {
+                    fileCallback = null; // false cancels the choice, and the page explains what happened
+                    return false;
+                }
+            }
+        });
 
         setContentView(webView);
 
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
         } else {
-            webView.loadUrl("https://fitnessapp-8wn7.onrender.com");
+            webView.loadUrl("https://" + HOST);
         }
+    }
+
+    /** The app itself stays here. Other sites go to the browser: Google refuses to sign in inside a WebView. */
+    private boolean openOutside(Uri url) {
+        if (HOST.equals(url.getHost())) return false;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, url));
+            return true;
+        } catch (ActivityNotFoundException e) {
+            return false;
+        }
+    }
+
+    private void openCamera() {
+        PhotoProvider.file(this).delete(); // an empty result must not return the previous photo
+        startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                .putExtra(MediaStore.EXTRA_OUTPUT, PhotoProvider.PHOTO)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION), CAMERA);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == GALLERY) {
+            answerFileChooser(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+        } else if (requestCode == CAMERA) {
+            boolean taken = resultCode == RESULT_OK && PhotoProvider.file(this).length() > 0;
+            answerFileChooser(taken ? new Uri[]{PhotoProvider.PHOTO} : null);
+        }
+    }
+
+    private void answerFileChooser(Uri[] files) {
+        if (fileCallback == null) return;
+        ValueCallback<Uri[]> callback = fileCallback;
+        fileCallback = null;
+        callback.onReceiveValue(files);
     }
 
     @Override

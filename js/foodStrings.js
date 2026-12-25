@@ -15,9 +15,13 @@ const RU = {
   connectTitle: "Подключите ИИ", connectText: "Чтобы считать калории по фото, нужен ключ OpenRouter, Google или Claude. Вписывать еду вручную можно и без него.",
   connectBtn: "Ввести ключ",
   empty: "За этот день записей нет", emptyHint: "Сфотографируйте еду, и здесь появятся калории.",
-  takePhoto: "Снять еду", gallery: "Галерея", manual: "Вручную",
+  takePhoto: "Снять еду", gallery: "Галерея", manual: "Вручную", manualLong: "Вписать вручную",
+  pickerTitle: "Фото не открылось",
+  pickerApp: "Эта версия приложения не умеет открывать камеру и галерею. Установите новую версию приложения или откройте эту страницу в Chrome.",
+  pickerBrowser: "Браузер не открыл камеру или галерею. Проверьте в настройках телефона, что ему разрешён доступ к камере, и попробуйте ещё раз.",
 
   newMeal: "Новый приём пищи", meal: "Приём пищи", photoAlt: "Фото еды", untitled: "Приём пищи",
+  needKey: "Фото готово. Чтобы посчитать калории, введите ключ ИИ. Продукты можно вписать и вручную.",
   thinking: "Считаю калории…", recalculating: "Пересчитываю…",
   notFood: "На фото не видно еды. Уточните, что это, или впишите продукты вручную.",
   titleLabel: "Название", itemName: "Продукт", addItem: "Добавить продукт", removeItem: "Удалить продукт",
@@ -26,10 +30,11 @@ const RU = {
   hintLabel: "Уточнение для ИИ", hintPlaceholder: "Например: 200 г риса, соус без сахара", recalc: "Пересчитать",
   aiSaid: n => `ИИ оценил в ${n} ккал`, cost: (model, usd) => `${model}, около ${usd} $`,
   save: "Сохранить", remove: "Удалить", saved: "Сохранено", savedOffline: "Сохранено. Отправится, когда появится сеть",
+  storageFull: "Память браузера заполнена. Не закрывайте страницу, пока запись не отправится",
   removed: "Запись удалена", undo: "Отменить", needItem: "Добавьте хотя бы один продукт",
   discard: "Закрыть без сохранения?", discardOk: "Закрыть", retry: "Повторить",
 
-  goalTitle: "Цель на день", goalHint: "Пустое поле означает, что цели нет.",
+  goalTitle: "Цель на день", goalHint: "Пустое поле означает, что цели нет.", goalWait: "Цели ещё загружаются. Попробуйте, когда появится сеть.",
   aiTitle: "Настройки ИИ", serviceLabel: "Сервис", keyLabel: name => `Ключ ${name}`, keySaved: tail => `Сохранён, заканчивается на ${tail}`,
   keyHelp: {
     openrouter: "Создайте отдельный ключ и сразу задайте ему лимит расходов.",
@@ -44,7 +49,7 @@ const RU = {
   },
   modelLabel: "Модель", modelsTop: "Для начала", modelsAll: "Все модели, которые видят фото",
   modelHint: "Цена в долларах за миллион токенов: запрос / ответ. Во что обошёлся расчёт, видно после каждого фото.",
-  checking: "Проверяю ключ", keyOk: "Ключ работает", keyEmpty: "Вставьте ключ", removeKey: "Удалить ключ с устройства", keyRemoved: "Ключ удалён",
+  checking: "Проверяю ключ", keyOk: "Ключ работает", keyEmpty: "Вставьте ключ", keyNotStored: "Ключ работает, но сохранить его на устройстве не удалось: память браузера заполнена или закрыта.", removeKey: "Удалить ключ с устройства", keyRemoved: "Ключ удалён",
 
   errors: {
     key: "Ключ не подошёл. Проверьте, что он скопирован целиком и не отозван.",
@@ -76,9 +81,13 @@ const EN = {
   connectTitle: "Connect the AI", connectText: "Counting calories from photos needs an OpenRouter, Google or Claude key. You can add food by hand without one.",
   connectBtn: "Enter key",
   empty: "Nothing logged for this day", emptyHint: "Take a photo of your food to see its calories here.",
-  takePhoto: "Take a photo", gallery: "Gallery", manual: "By hand",
+  takePhoto: "Take a photo", gallery: "Gallery", manual: "By hand", manualLong: "Add by hand",
+  pickerTitle: "The photo did not open",
+  pickerApp: "This version of the app cannot open the camera or the gallery. Install the new version of the app, or open this page in Chrome.",
+  pickerBrowser: "The browser did not open the camera or the gallery. Check in the phone settings that it may use the camera, then try again.",
 
   newMeal: "New meal", meal: "Meal", photoAlt: "Food photo", untitled: "Meal",
+  needKey: "The photo is ready. Enter an AI key to count the calories, or add the items by hand.",
   thinking: "Counting calories…", recalculating: "Recalculating…",
   notFood: "No food is visible in the photo. Say what it is, or add items by hand.",
   titleLabel: "Name", itemName: "Item", addItem: "Add item", removeItem: "Remove item",
@@ -87,10 +96,11 @@ const EN = {
   hintLabel: "Clarification for the AI", hintPlaceholder: "For example: 200 g of rice, no sugar in the sauce", recalc: "Recalculate",
   aiSaid: n => `The AI estimated ${n} kcal`, cost: (model, usd) => `${model}, about $${usd}`,
   save: "Save", remove: "Delete", saved: "Saved", savedOffline: "Saved. It will sync when you are back online",
+  storageFull: "Browser storage is full. Keep this page open until the entry is sent",
   removed: "Entry deleted", undo: "Undo", needItem: "Add at least one item",
   discard: "Close without saving?", discardOk: "Close", retry: "Try again",
 
-  goalTitle: "Daily goal", goalHint: "An empty field means no goal.",
+  goalTitle: "Daily goal", goalHint: "An empty field means no goal.", goalWait: "Your goals are still loading. Try again once you are online.",
   aiTitle: "AI settings", serviceLabel: "Service", keyLabel: name => `${name} key`, keySaved: tail => `Saved, ends in ${tail}`,
   keyHelp: {
     openrouter: "Create a separate key and give it a spend limit right away.",
@@ -105,7 +115,7 @@ const EN = {
   },
   modelLabel: "Model", modelsTop: "To start with", modelsAll: "All models that can see photos",
   modelHint: "Dollars per million tokens: request / answer. The actual cost is shown after every photo.",
-  checking: "Checking the key", keyOk: "The key works", keyEmpty: "Paste a key", removeKey: "Remove key from this device", keyRemoved: "Key removed",
+  checking: "Checking the key", keyOk: "The key works", keyEmpty: "Paste a key", keyNotStored: "The key works but could not be stored on this device: browser storage is full or blocked.", removeKey: "Remove key from this device", keyRemoved: "Key removed",
 
   errors: {
     key: "The key was not accepted. Check that it was copied in full and has not been revoked.",

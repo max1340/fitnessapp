@@ -67,7 +67,7 @@ export const claude = {
         model: model.id,
         max_tokens: 16000,
         system,
-        output_config: { effort: "medium", format: { type: "json_schema", schema } },
+        output_config: { effort: "medium", ...(schema && { format: { type: "json_schema", schema } }) },
         messages: [{ role: "user", content: [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: base64 } },
           { type: "text", text }

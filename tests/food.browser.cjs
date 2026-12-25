@@ -24,7 +24,7 @@ const OR_MODELS = [
 
 /**
  * Ответы трёх сервисов. ai.reply: объект — ответ ИИ, { status, message } — ошибка, { inside } — ошибка OpenRouter с кодом 200,
- * { stop } — отказ или обрыв, "drop" — обрыв связи, "hang" — без ответа.
+ * { stop } — отказ или обрыв, "noSchema" — модель не принимает схему, "drop" — обрыв связи, "hang" — без ответа.
  */
 async function answerAi(route, ai) {
   const request = route.request();
@@ -46,9 +46,10 @@ async function answerAi(route, ai) {
   ai.calls.push({ service, body, headers: sent, path: pathname });
   if (reply === "drop") return route.abort();
   if (reply === "hang") return;
+  if (reply === "noSchema" && JSON.stringify(body).includes("additionalProperties")) return fail(400, "schema is not supported");
   if (reply.status) return fail(reply.status, reply.message);
   if (reply.inside) return send(200, { error: { code: reply.inside, message: "provider is down" } });
-  const text = JSON.stringify(reply), refused = reply.stop === "refusal", cut = reply.stop === "cut";
+  const text = JSON.stringify(reply === "noSchema" ? LUNCH : reply), refused = reply.stop === "refusal", cut = reply.stop === "cut";
   if (service === "openrouter") return send(200, { model: body.model, usage: { cost: 0.0083 },
     choices: [{ finish_reason: refused ? "content_filter" : cut ? "length" : "stop", message: { content: "```json\n" + text + "\n```", refusal: null } }] });
   if (service === "google") return send(200, refused ? { promptFeedback: { blockReason: "SAFETY" } } : { modelVersion: "gemini-helium",
@@ -71,7 +72,7 @@ async function open(browser, name) {
   const stub = readFileSync("tests/firebase.stub.js", "utf8")
     .replace("globalThis.writes.push([path,data]);", "remoteWrite(path,data);")
     .replace("globalThis.writes.push([path,null])", "remoteWrite(path,null)")
-    .replace("onValue = () => () => {}", "onValue = (path,cb) => { queueMicrotask(() => cb({ val: () => remoteRead(path) })); return () => {}; }") +
+    .replace("onValue = () => () => {}", "onValue = (path,cb) => { if (!sessionStorage.silent) queueMicrotask(() => cb({ val: () => remoteRead(path) })); return () => {}; }") +
     "export const MIN_PASSWORD_LEN=8,waitForInitialAuth=async()=>sessionStorage.guest?null:({uid:'tester1',displayName:'Алексей',email:'test@example.org'}),onAuthChange=()=>()=>{};";
   await context.addInitScript(() => {
     const all = () => JSON.parse(sessionStorage.getItem("remote") || "{}");
@@ -134,35 +135,39 @@ async function open(browser, name) {
 
 /** Главный сценарий с ключом OpenRouter: ключ, фото, правка, дневник, очередь, экраны. */
 async function diary(browser) {
-  const { page, ai, errors, photo, button, items, field, total, status, meals, camera, key, model, closeSheet, sheetsClosed, stored, remoteFood, shot, noOverflow } = await open(browser, "diary");
+  const { page, ai, errors, photo, button, items, field, total, status, meals, camera, gallery, key, model, closeSheet, sheetsClosed, stored, remoteFood, shot, noOverflow } = await open(browser, "diary");
   const dayKcal = page.locator(".fd-kcal strong");
   assert.equal(await dayKcal.textContent(), "0");
   await noOverflow("empty day");
   await shot("1-empty");
 
-  // Без ключа «Снять еду» ведёт к вводу ключа. OpenRouter выбран сразу, список моделей приходит с сервера.
-  await button("Снять еду").tap();
+  // Камера открывается и без ключа: снимок ждёт, пока ключ введут. OpenRouter выбран сразу, список моделей приходит с сервера.
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), button("Снять еду").tap()]);
+  await chooser.setFiles(photo);
+  await status.getByText("Фото готово").waitFor();
+  assert.equal(ai.calls.length, 0);
+  await shot("2-photo-without-key");
+  await status.getByRole("button", { name: "Ввести ключ" }).tap();
   await model.locator("optgroup").nth(1).waitFor({ state: "attached" });
   assert.deepEqual(await model.locator("optgroup").nth(1).locator("option").allTextContents(), ["Acme: Vision (free): 0 / 0 $"], "only models that can do the job");
   assert.equal(await model.locator("option").first().textContent(), "Google: Gemini Helium: 2 / 9 $", "today's price");
-  await button("Сохранить").tap();
+  await button("Сохранить").last().tap();
   await page.getByText("Вставьте ключ").waitFor();
   for (const wrong of ["ключ", "sk-or-test-bad"]) {
     await key.fill(wrong);
-    await button("Сохранить").tap();
+    await button("Сохранить").last().tap();
     await page.getByText("Ключ не подошёл").waitFor();
   }
   assert.equal(await stored("key:openrouter"), null, "a rejected key is not saved");
   await noOverflow("settings");
   await shot("2-key");
   await key.fill(` ${KEYS.openrouter} `);
-  await button("Сохранить").tap();
+  await button("Сохранить").last().tap();
   await page.getByText("Ключ работает").waitFor();
   await page.getByText("Подключите ИИ").waitFor({ state: "detached" });
   assert.equal(await stored("key:openrouter"), KEYS.openrouter);
 
-  // Фото → расчёт.
-  await camera.setInputFiles(photo);
+  // Расчёт продолжается сам, снимать заново не нужно.
   await items.nth(1).waitFor();
   assert.equal(await total.textContent(), "508 ккал");
   await status.getByText("Рис посчитан без масла.").waitFor();
@@ -179,8 +184,12 @@ async function diary(browser) {
   await field(0, 1).fill("400");
   await field(0, 0).fill("150");
   assert.equal(await field(0, 1).inputValue(), "200");
+  await field(0, 0).fill(""); // стёртый вес: в полях то же, что попадёт в запись
+  assert.equal(await field(0, 1).inputValue(), "400");
+  assert.equal(await total.textContent(), "648 ккал");
   await field(0, 0).fill("300");
   assert.equal(await field(0, 1).inputValue(), "400");
+  await page.getByLabel("Название").fill("Обед у мамы");
 
   // Закрыть с правками можно только после вопроса.
   await closeSheet();
@@ -205,7 +214,7 @@ async function diary(browser) {
   assert.equal(await meals.count(), 1);
   assert.equal(await dayKcal.textContent(), "475");
   const [saved] = await remoteFood();
-  assert.equal(saved.title, "Курица с рисом");
+  assert.equal(saved.title, "Обед у мамы", "a title typed by hand survives the recalculation");
   assert.equal(saved.aiKcal, 723);
   assert.deepEqual(saved.items.map(i => i.kcal), [400, 75]);
   assert.equal(await page.evaluate(k => sessionStorage.getItem("remote").includes(k), KEYS.openrouter), false, "the key stays on the device");
@@ -293,6 +302,29 @@ async function diary(browser) {
   await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   await shot("7-light");
 
+  // Галерея не открылась (старое Android-приложение отменяет выбор сразу): объясняем и предлагаем вписать вручную.
+  await gallery.evaluate(el => { el.click = () => el.dispatchEvent(new Event("cancel")); });
+  await button("Галерея").tap();
+  await page.getByText("Фото не открылось").waitFor();
+  await shot("8-picker");
+  await button("Вписать вручную").tap();
+  await items.first().waitFor();
+  await closeSheet();
+  await sheetsClosed();
+  await gallery.evaluate(el => { el.click = () => setTimeout(() => el.dispatchEvent(new Event("cancel")), 800); });
+  await button("Галерея").tap();
+  await page.waitForTimeout(1000);
+  assert.equal(await page.locator(".sheet-wrap").count(), 0, "an ordinary cancel is not an error");
+
+  // База молчит, копии на устройстве нет: пустая форма не должна затереть сохранённые цели.
+  await page.evaluate(() => { sessionStorage.silent = "1"; localStorage.removeItem("fitness:tester1:cache:meta"); });
+  await page.reload();
+  await button("Задать цель на день").tap();
+  await page.getByText("Цели ещё загружаются").waitFor();
+  await page.evaluate(() => { delete sessionStorage.silent; });
+  await page.reload();
+  await page.getByText("из 2000 ккал").waitFor();
+
   // Удаление ключа с устройства.
   await button("Настройки ИИ").tap();
   await button("Удалить ключ с устройства").tap();
@@ -355,6 +387,15 @@ async function connection(browser, name) {
       await sheetsClosed();
     }
   };
+  const withoutSchema = async () => {
+    ai.reply = "noSchema";
+    await gallery.setInputFiles(photo);
+    await items.nth(1).waitFor();
+    assert.match(JSON.stringify(ai.calls.at(-1).body), /single JSON object/);
+    await closeSheet();
+    await button("Закрыть").last().tap();
+    await sheetsClosed();
+  };
   const common = [[{ status: 429 }, "исчерпан лимит"], [{ status: 503 }, "перегружен"], [{ status: 404 }, "модель недоступна"], [{ status: 400 }, "server says no"],
     [{ stop: "refusal" }, "отказался"], [{ stop: "cut" }, "неполный ответ"], ["drop", "Нет связи с ИИ"]];
 
@@ -369,10 +410,28 @@ async function connection(browser, name) {
     assert.match(call.body.systemInstruction.parts[0].text, /Russian/);
     assert.deepEqual(await imageSize(call.body.contents[0].parts[1].inlineData.data), [1280, 960]);
     await failures(common);
+    await withoutSchema();
   }
 
   // Claude: запасная модель при отказе есть у Opus и Sonnet, Haiku такого параметра не знает.
   if (name === "claude") {
+    // Память браузера заполнена: не говорим, что всё сохранено.
+    await page.evaluate(() => { window.realSet = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (this === localStorage) throw new Error("quota"); realSet.call(this, k, v); }; });
+    await button("Настройки ИИ").tap();
+    await key.fill(KEYS.claude);
+    await button("Сохранить").tap();
+    await page.getByText("сохранить его на устройстве не удалось").waitFor();
+    await closeSheet();
+    await sheetsClosed();
+    await button("Вручную").tap();
+    await items.first().locator("input").first().fill("Яблоко");
+    await page.evaluate(() => { failWrite = true; });
+    await button("Сохранить").tap();
+    await page.getByText("Память браузера заполнена").waitFor();
+    await sheetsClosed();
+    await page.evaluate(() => { failWrite = false; Storage.prototype.setItem = realSet; });
+    errors.splice(0, errors.length, ...errors.filter(e => !e.startsWith("save meal")));
+
     await connect("claude", "sk-ant-test-bad");
     call = await estimate(/claude-opus-5-6, около 0,022 \$/);
     assert.equal(call.body.model, "claude-opus-5-6");
@@ -382,6 +441,7 @@ async function connection(browser, name) {
     assert.match(call.body.system, /Russian/);
     assert.deepEqual(await imageSize(call.body.messages[0].content[0].source.data), [1280, 960]);
     await failures(common);
+    await withoutSchema();
     await button("Настройки ИИ").tap();
     await model.selectOption("claude-haiku-5-5");
     await button("Сохранить").tap();
@@ -409,6 +469,7 @@ async function connection(browser, name) {
     assert.deepEqual(await imageSize(image.image_url.url.split(",")[1]), [1280, 960]);
     await failures([...common, [{ status: 402 }, "закончились деньги"], [{ status: 403, message: "Key limit exceeded (total limit)." }, "закончились деньги"],
       [{ status: 403 }, "запрещён"], [{ inside: 502 }, "перегружен"], [{ is_food: false, title: "", items: [], comment: "" }, "не видно еды"]]);
+    await withoutSchema();
     await gallery.setInputFiles({ name: "broken.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not a picture") });
     await status.getByText("Не удалось открыть это фото").waitFor();
     await closeSheet();

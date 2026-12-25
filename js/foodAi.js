@@ -48,6 +48,9 @@ const systemPrompt = lang => `You estimate the nutrition of a meal from a photo 
 
 Write title, item names and comment in ${lang === "en" ? "English" : "Russian"}.`;
 
+/** Для моделей, которые не принимают схему: тот же формат словами. */
+const FORMAT = `Reply with a single JSON object and nothing else: {"is_food": boolean, "title": string, "items": [{"name": string, "grams": number, "kcal": number, "protein": number, "fat": number, "carbs": number}], "comment": string}`;
+
 /** Пробел или кириллица не пройдут в заголовок запроса, а браузер назовёт это ошибкой сети. */
 function assertKey(key) {
   if (!/^[\x21-\x7e]+$/.test(key)) throw new FoodAiError("key");
@@ -85,6 +88,10 @@ export async function estimateMeal({ serviceId, key, modelId, base64, hint = "",
     items.length ? `Current list, possibly corrected by the person: ${JSON.stringify(items.map(it => ({ name: it.name, grams: it.grams, kcal: it.kcal, protein: it.p, fat: it.f, carbs: it.c })))}. Keep these values unless the note below changes them.` : "",
     hint ? `Note from the person: ${hint}` : ""
   ].filter(Boolean).join("\n\n");
-  const answer = await findService(serviceId).ask({ key, modelId, system: systemPrompt(lang), text, base64, schema: SCHEMA, signal });
+  const ask = (system, schema) => findService(serviceId).ask({ key, modelId, system, text, base64, schema, signal });
+  const answer = await ask(systemPrompt(lang), SCHEMA).catch(e => {
+    if (e.code !== "request") throw e;
+    return ask(systemPrompt(lang) + "\n\n" + FORMAT); // отклонённый запрос бесплатный; причина могла быть в схеме
+  });
   return { ...readAnswer(answer.text), model: answer.model, cost: answer.cost };
 }

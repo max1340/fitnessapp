@@ -88,8 +88,10 @@ export const openrouter = {
         { role: "system", content: system },
         { role: "user", content: [{ type: "text", text }, { type: "image_url", image_url: { url: "data:image/jpeg;base64," + base64 } }] }
       ],
-      response_format: { type: "json_schema", json_schema: { name: "meal", strict: true, schema } },
-      provider: { require_parameters: true } // только к поставщикам, которые соблюдают схему
+      ...(schema && {
+        response_format: { type: "json_schema", json_schema: { name: "meal", strict: true, schema } },
+        provider: { require_parameters: true } // только к поставщикам, которые соблюдают схему
+      })
     } });
     return { text: openrouterText(body), model: body.model || modelId, cost: Number.isFinite(body.usage?.cost) ? body.usage.cost : null };
   }
@@ -127,7 +129,7 @@ export const google = {
     const body = await call(`${GOOGLE}${modelId}:generateContent`, { "x-goog-api-key": key }, { signal, body: {
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts: [{ text }, { inlineData: { mimeType: "image/jpeg", data: base64 } }] }],
-      generationConfig: { maxOutputTokens: MAX_TOKENS, responseFormat: { text: { mimeType: "APPLICATION_JSON", schema } } }
+      generationConfig: { maxOutputTokens: MAX_TOKENS, ...(schema && { responseFormat: { text: { mimeType: "APPLICATION_JSON", schema } } }) }
     } });
     return { text: googleText(body), model: body.modelVersion || modelId, cost: googleCost(body.usageMetadata, this.models.find(m => m.id === modelId)) };
   }
