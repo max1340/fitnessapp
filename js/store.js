@@ -233,7 +233,7 @@ export async function deleteAccount(password) {
   try {
     await deleteUserBranch();
     removed = true;
-    await updateRoot({ ["foodAccess/" + uidNow]: null, ["foodRequests/" + uidNow]: null })
+    await updateRoot({ ["foodAccess/" + uidNow]: null, ["foodRequests/" + uidNow]: null, ["people/" + uidNow]: null })
       .catch(e => console.warn("food access:", e)); // правила базы могут быть старыми: удалению аккаунта это не мешает
     clearLocalUserData(uidNow);
     await forgetCopies(uidNow);

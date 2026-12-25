@@ -7,7 +7,7 @@ import { watchCollection, saveDoc, removeDoc, flushOfflineQueue } from "./db.js"
 import { getLang } from "./i18n.js";
 import { FOOD_PREFIX, GOALS_ID, NUTRIENTS, cleanItem, totals, readMeal, isSameDay, addDays, mealsOfDay, frequentMeals } from "./food.js";
 import { savePhoto, loadPhoto, prunePhotos } from "./foodPhotos.js";
-import { access, expectShared, loadStatus, onAccess, watchAccess } from "./foodServer.js";
+import { access, expectShared, foodOpen, loadStatus, onAccess, watchAccess } from "./foodServer.js";
 import { canCount } from "./foodKeys.js";
 import { isRunning, pendingJobs, resumeJobs, startJobs } from "./foodJobs.js";
 import { keyActions, onSettingsChange, openAiSettings } from "./foodSettings.js";
@@ -27,6 +27,7 @@ let goals = {};
 let weights = [];
 let loaded = false;
 let synced = false; // цели известны точно: ответила база или они есть в копии на устройстве
+let late = false; // база долго не отвечает, открыт ли доступ
 let day = null; // null — сегодня, поэтому страница, открытая с вечера, утром покажет новый день
 
 const currentDay = () => day ?? Date.now();
@@ -107,8 +108,19 @@ function jobRow(job) {
     icon("chevronRight", 18));
 }
 
+/** «Еда» закрыта этому человеку. Пока база не ответила, так не говорим. */
+function paintClosed() {
+  if (access.known) {
+    view.append(h("section", { class: "panel" }, h("h3", {}, S.closedTitle), h("p", { class: "small muted" }, S.closedText), keyActions()));
+  } else if (late) showMessage(S.accessUnknown, S.reload, () => location.reload());
+  else view.append(h("p", { class: "empty" }, S.loading));
+}
+
 function render() {
+  const open = foodOpen();
+  bar.hidden = gearBtn.hidden = !open || !owner;
   clear(view);
+  if (!open) { paintClosed(); return; }
   if (!loaded) { view.append(h("p", { class: "empty" }, S.loading)); return; }
   const list = mealsOfDay(meals, currentDay()), jobs = mealsOfDay(pendingJobs(), currentDay());
   view.append(dayNav(), summary(totals(list.flatMap(m => m.items))));
@@ -123,6 +135,7 @@ function render() {
 
 /* ---------- Шапка ---------- */
 const adminBtn = iconBtn("people", S.adminTitle, () => openAdmin(), "fd-admin-btn");
+const gearBtn = iconBtn("gear", S.aiTitle, () => openAiSettings());
 
 function buildChrome() {
   document.title = S.page;
@@ -133,7 +146,7 @@ function buildChrome() {
 }
 
 function paintAdmin() {
-  const waiting = access.requests.length, label = waiting ? S.adminWaiting(waiting) : S.adminTitle;
+  const waiting = access.users.filter(p => p.asked).length, label = waiting ? S.adminWaiting(waiting) : S.adminTitle;
   adminBtn.hidden = !access.admin;
   adminBtn.classList.toggle("has-news", waiting > 0);
   adminBtn.setAttribute("aria-label", label);
@@ -193,10 +206,11 @@ function buildBar() {
   bar.append(quick, camera, gallery,
     h("button", { class: "btn primary fd-shoot", type: "button", onclick: shoot }, icon("camera", 22), S.takePhoto),
     side("image", S.gallery, open(gallery)), side("pencil", S.manual, () => openMeal({}, app)));
-  bar.hidden = false;
   new ResizeObserver(() => document.documentElement.style.setProperty("--fd-bar", bar.offsetHeight + "px")).observe(bar);
   adminBtn.hidden = true;
-  head.append(adminBtn, iconBtn("gear", S.aiTitle, () => openAiSettings()));
+  gearBtn.title = S.aiTitle; // язык аккаунта мог смениться
+  gearBtn.setAttribute("aria-label", S.aiTitle);
+  head.append(adminBtn, gearBtn);
 }
 
 /* ---------- Запуск с иконки ---------- */
@@ -218,6 +232,18 @@ async function openFromShortcut() {
   }
   const sh = sheet(h("button", { class: "btn primary fd-shoot-now", type: "button", onclick: () => { sh.close(); shoot(); } }, icon("camera", 56), S.takePhoto),
     { title: S.newMeal, full: true });
+}
+
+let entered = false;
+/** Дождались доступа: снимок с иконки ждёт его, а панель из настроек открывается только владельцу. */
+function enter() {
+  if (access.admin && location.search === "?admin") {
+    history.replaceState(history.state, "", location.pathname);
+    openAdmin();
+  }
+  if (entered || !foodOpen()) return;
+  entered = true;
+  openFromShortcut();
 }
 
 /* ---------- Запись в дневник ---------- */
@@ -310,13 +336,13 @@ function start(user) {
   onSettingsChange(() => { render(); resumeJobs(); });
   onAccess(() => {
     paintAdmin();
-    if (!loaded) return;
     render();
-    resumeJobs(); // доступ могли открыть, пока снимок ждал ключа
+    if (loaded) resumeJobs(); // доступ могли открыть, пока снимок ждал ключа
+    enter();
   });
-  watchAccess(user);
+  watchAccess(user, { page: true });
+  setTimeout(() => { if (!access.known && !foodOpen()) { late = true; render(); } }, 10000);
   watchDiary(startJobs(owner, { done: storeCounted, change: () => { if (loaded) render(); } }));
-  openFromShortcut();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden || !loaded) return;
     render();

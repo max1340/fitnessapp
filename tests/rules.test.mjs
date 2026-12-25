@@ -58,6 +58,7 @@ const boss = user("boss"), friend = user("friend"), stranger = user("stranger");
 const person = who => ({ name: "Имя", email: who.token.email, t: 1 });
 const base = { fitnessApp: {
   admins: { boss: true }, foodAccess: { friend: person(friend) }, foodRequests: { stranger: person(stranger) },
+  people: { friend: person(friend) },
   users: { friend: { meta: { "food-1": { id: "food-1" } } } }
 } };
 const read = (auth, path) => allowed(".read", "fitnessApp/" + path, { auth, before: base }).ok;
@@ -96,8 +97,18 @@ test("a request is made only for oneself and under one's own email", () => {
   assert.equal(write(boss, "foodRequests/friend", person(friend)), false);
 });
 
+test("everyone introduces only themselves", () => {
+  assert.equal(write(stranger, "people/stranger", person(stranger)), true);
+  assert.equal(write(friend, "people/friend", null), true, "goes away with the account");
+  assert.equal(write(stranger, "people/friend", person(stranger)), false);
+  assert.equal(write(stranger, "people/friend", null), false);
+  assert.equal(write(stranger, "people/stranger", person(friend)), false, "someone else's email");
+  assert.equal(write(stranger, "people/stranger", { ...person(stranger), open: true }), false);
+  assert.equal(write(null, "people/x", person(stranger)), false);
+});
+
 test("lists of people are for the owner, everyone else sees only their own line", () => {
-  for (const list of ["foodAccess", "foodRequests"]) {
+  for (const list of ["foodAccess", "foodRequests", "people"]) {
     assert.deepEqual([boss, friend, stranger, null].map(who => read(who, list)), [true, false, false, false], list);
     assert.equal(read(friend, `${list}/friend`), true);
     assert.equal(read(friend, `${list}/stranger`), false);

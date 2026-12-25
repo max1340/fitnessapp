@@ -1,6 +1,7 @@
 import { h, clear, icon, showUndoSnackbar, sheet, toast } from "./ui.js";
 // Новые экспорты берём через пространство имён: при смешанных версиях из кэша отсутствие имени не сломает загрузку.
 import * as ui from "./ui.js";
+import * as food from "./foodServer.js";
 import { init, subscribe, state, activateUserSession, clearSession, pendingCount, activeSession, flushOfflineQueue, onQueueChange } from "./store.js";
 import { startRest } from "./timer.js";
 import { waitForInitialAuth, onAuthChange } from "./auth.js";
@@ -302,6 +303,19 @@ function buildNav() {
   }
 }
 
+/** «Еда» видна только тем, кому её открыл владелец. */
+let foodUser = null;
+function paintFood() {
+  const foodBtn = document.getElementById("food-btn");
+  if (foodBtn) foodBtn.hidden = !state.user || food.foodOpen?.() === false;
+}
+function followFood() {
+  const next = state.user?.uid ?? null;
+  if (next === foodUser) return;
+  foodUser = next;
+  if (next) food.watchAccess?.(state.user); else food.stopAccess?.();
+}
+
 export function openCommandPalette() {
   openPalette();
 }
@@ -400,9 +414,10 @@ async function boot() {
   window.addEventListener("online", paintSync); window.addEventListener("offline", paintSync);
   if (typeof onQueueChange === "function") onQueueChange(paintSync);
 
+  food.onAccess?.(paintFood);
   let first = true;
   subscribe(() => {
-    applyTheme(); paintSync();
+    applyTheme(); paintSync(); followFood();
     if (!first && !state.user && !authOpen) {
       showAuthFlow();
       return;

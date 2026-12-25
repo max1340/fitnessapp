@@ -98,6 +98,11 @@
 .fd-person { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .fd-person .grow { display: flex; flex-direction: column; flex: 1 1 160px; min-width: 0; }
 .fd-person .grow > * { overflow-wrap: anywhere; }
+.fd-user { flex-wrap: nowrap; min-height: 44px; cursor: pointer; }
+.fd-user .grow { flex-basis: 0; }
+.fd-user .ios-switch { flex: none; }
+.fd-user .ios-switch:not(:checked) { border-color: var(--mut); }
+.fd-user .ios-switch:not(:checked)::after { background: var(--mut); }
 .fd-admin-note { display: flex; gap: 8px; }
 .fd-admin-note svg { flex: none; margin-top: 2px; }
 

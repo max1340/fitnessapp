@@ -9,6 +9,7 @@ import { isFirebaseConfigured } from "../firebase-config.js";
 import { t, getLang, isEn } from "./i18n.js";
 import { h, clear, toast, sheet, fmtRest } from "./ui.js";
 import { sharedState } from "./shell.js";
+import * as food from "./foodServer.js";
 import { openPalette, initHotkeys } from "./palette.js";
 import { applyTheme } from "./views/settings.js";
 import {
@@ -276,6 +277,7 @@ async function bootDesktop() {
   const user = await waitForInitialAuth();
   if (user) {
     activateUserSession(user);
+    food.introduce?.(user);
     await init();
     updateUserInfo();
     updateSyncStatus();
@@ -291,6 +293,7 @@ async function bootDesktop() {
       location.replace("./?login=1" + location.hash);
     } else if (state.user?.uid !== u.uid) {
       activateUserSession(u);
+      food.introduce?.(u);
       await init();
       updateUserInfo();
       updateSyncStatus();

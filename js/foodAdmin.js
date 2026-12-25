@@ -1,33 +1,10 @@
-// Панель управления общим ключом: ключ, запросы доступа и люди. Открывается только владельцу (admins/{uid}),
+// Панель управления: общий ключ, запросы доступа и все пользователи. Открывается только владельцу (admins/{uid}),
 // но защищает не она: права проверяют правила базы и сервер.
-import { h, clear, icon, sheet, toast, confirmDialog, haptic, parseNum, fmtShortDate } from "./ui.js";
-import { SERVICES, findService } from "./foodAi.js";
-import { access, allow, loadStatus, onAccess, refuse, removeShared, revoke, saveShared } from "./foodServer.js";
-import { keyFields } from "./foodSettings.js";
+import { h, clear, icon, sheet, toast, confirmDialog, haptic, fmtShortDate } from "./ui.js";
+import { findService } from "./foodAi.js";
+import { access, allow, loadStatus, onAccess, refuse, removeShared, revoke } from "./foodServer.js";
+import { openSharedKey } from "./foodSettings.js";
 import { foodStrings } from "./foodStrings.js";
-
-const SERVER_SERVICES = SERVICES.filter(s => s.id !== "claude"); // SDK Claude рассчитан на браузер
-
-function openSharedKey() {
-  const S = foodStrings(), now = access.server?.ready ? access.server : null;
-  const mine = service => now?.service === service.id;
-  const limit = h("input", { type: "text", inputmode: "numeric", autocomplete: "off", value: String(now?.limit || 30) });
-  const submit = h("button", { class: "btn primary", type: "submit" }, S.save);
-  const fields = keyFields({
-    services: SERVER_SERVICES, service: now ? findService(now.service) : SERVER_SERVICES[0],
-    tail: s => (mine(s) ? now.tail : ""), modelOf: s => (mine(s) ? now.model : s.models[0].id)
-  });
-  const sh = sheet(h("form", { class: "stack", onsubmit: async e => {
-    e.preventDefault();
-    const { service, key, modelId } = fields.read();
-    if (!key && !mine(service)) { fields.fail(S.keyEmpty); return; }
-    if (!(await fields.attempt(submit, () => saveShared({ service: service.id, key, model: modelId, limit: Math.round(parseNum(limit.value) || 0) })))) return;
-    haptic("success");
-    toast(S.sharedSaved);
-    sh.close();
-  } }, fields.el, h("label", { class: "field" }, h("span", {}, S.limitLabel), limit), h("p", { class: "small muted" }, S.limitHint),
-    fields.message, submit, h("p", { class: "small muted" }, S.sharedPrivacy)), { title: S.sharedKey });
-}
 
 export function openAdmin() {
   const S = foodStrings();
@@ -43,32 +20,44 @@ export function openAdmin() {
     btn.disabled = false;
   } }, label);
 
-  const personRow = (person, ...buttons) => h("li", { class: "fd-person" },
-    h("span", { class: "grow" }, h("strong", {}, person.name || person.email), h("small", { class: "muted" }, [person.name ? person.email : "", fmtShortDate(person.t)].filter(Boolean).join(" · "))),
-    h("span", { class: "row gap" }, buttons));
+  const about = p => h("span", { class: "grow" }, h("strong", {}, p.name || p.email),
+    p.name ? h("small", { class: "muted" }, p.email) : null,
+    p.me || p.seen ? h("small", { class: "muted" }, p.me ? S.you : S.seen(fmtShortDate(p.seen))) : null);
+  const requestRow = p => h("li", { class: "fd-person" }, about(p),
+    h("span", { class: "row gap" }, act(S.allow, "primary", p.email, () => allow(p)), act(S.refuse, "", p.email, () => refuse(p))));
+
+  function userRow(p) {
+    if (p.me) return h("li", { class: "fd-person" }, about(p));
+    const input = h("input", { type: "checkbox", class: "ios-switch", checked: !!p.open, dataset: { uid: p.uid }, "aria-label": S.accessFor(p.email || p.name), onchange: async () => {
+      input.disabled = true;
+      try { await (input.checked ? allow(p) : revoke(p)); haptic("success"); }
+      catch (err) { console.warn("food admin:", err); haptic("error"); toast(S.adminFail); input.checked = !input.checked; }
+      input.disabled = false;
+    } });
+    return h("li", {}, h("label", { class: "fd-person fd-user" }, about(p), input));
+  }
   const section = (title, ...content) => h("section", { class: "panel" }, h("h3", {}, title), content);
 
   function keySection() {
     const { server } = access;
     if (trouble) return section(S.sharedKey, h("p", { class: "fd-error" }, S.errors[trouble] || S.errors.request), h("button", { class: "btn", type: "button", onclick: refresh }, S.retry));
     if (!server) return section(S.sharedKey, h("p", { class: "muted" }, S.loading));
-    if (!server.ready) return section(S.sharedKey, h("p", { class: "small muted" }, S.sharedNone), h("button", { class: "btn primary", type: "button", onclick: openSharedKey }, S.connectBtn));
+    if (!server.ready) return section(S.sharedKey, h("p", { class: "small muted" }, S.sharedNone), h("button", { class: "btn primary", type: "button", onclick: () => openSharedKey() }, S.sharedKeyBtn));
     return section(S.sharedKey,
       h("p", {}, h("strong", {}, `${findService(server.service).name} …${server.tail}`), h("br"), h("small", { class: "muted" }, `${server.model}. ${S.limitNow(server.limit)}`)),
-      h("div", { class: "row gap" }, h("button", { class: "btn small", type: "button", onclick: openSharedKey }, S.change),
+      h("div", { class: "row gap" }, h("button", { class: "btn small", type: "button", onclick: () => openSharedKey() }, S.change),
         act(S.remove, "danger-ghost", "", async () => (await confirmDialog(S.sharedRemoveAsk, { ok: S.remove, danger: true })) && removeShared())));
   }
 
   function paint() {
-    clear(box).append(keySection(),
-      section(S.requests, access.requests.length
-        ? h("ul", { class: "fd-people" }, access.requests.map(p => personRow(p, act(S.allow, "primary", p.email, () => allow(p)), act(S.refuse, "", p.email, () => refuse(p)))))
-        : h("p", { class: "small muted" }, S.requestsNone)),
-      section(S.people, access.people.length
-        ? h("ul", { class: "fd-people" }, access.people.map(p => personRow(p, act(S.revoke, "danger-ghost", p.email,
-          async () => (await confirmDialog(S.revokeAsk(p.name || p.email), { ok: S.revoke, danger: true })) && revoke(p)))))
-        : h("p", { class: "small muted" }, S.peopleNone)),
-      h("p", { class: "small muted fd-admin-note" }, icon("lock", 16), S.adminNote));
+    const asked = access.users.filter(p => p.asked), users = access.users.filter(p => !p.asked);
+    const focused = document.activeElement?.dataset?.uid;
+    clear(box).append(...[keySection(),
+      asked.length ? section(S.requests, h("ul", { class: "fd-people" }, asked.map(requestRow))) : null,
+      section(S.users, h("p", { class: "small muted" }, access.users.length ? S.usersOpen(users.filter(p => p.open).length, access.users.length) : S.loading),
+        h("ul", { class: "fd-people" }, users.map(userRow)), h("p", { class: "small muted" }, S.usersHint)),
+      h("p", { class: "small muted fd-admin-note" }, icon("lock", 16), S.adminNote)].filter(Boolean));
+    if (focused) [...box.querySelectorAll("[data-uid]")].find(el => el.dataset.uid === focused)?.focus();
   }
 
   async function refresh() {

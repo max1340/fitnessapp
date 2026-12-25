@@ -1,7 +1,7 @@
-// Настройки ИИ: общий ключ или свой. Та же форма ключа и модели стоит в панели управления (foodAdmin.js).
-import { h, clear, sheet, toast, haptic, fmtNum } from "./ui.js";
+// Настройки ИИ: свой ключ на этом устройстве и общий ключ, который вводит владелец. Поля у обеих форм одни.
+import { h, clear, sheet, toast, haptic, fmtNum, parseNum } from "./ui.js";
 import { SERVICES, findService, serviceOfKey, checkKey } from "./foodAi.js";
-import { access, askAccess, onAccess, sharedReady } from "./foodServer.js";
+import { access, askAccess, foodOpen, onAccess, saveShared, sharedReady } from "./foodServer.js";
 import { ownKey, ownModel, ownService, removeOwnKey, saveOwn, useShared, usesShared } from "./foodKeys.js";
 import { foodStrings } from "./foodStrings.js";
 
@@ -111,25 +111,53 @@ export function openAiSettings(onSaved) {
   } }, fields.el, fields.message, submit, removeBtn, privacy), { title: S.aiTitle });
 }
 
+const SERVER_SERVICES = SERVICES.filter(s => s.id !== "claude"); // SDK Claude рассчитан на браузер
+
+/** Форма общего ключа: только для владельца. onSaved — продолжить расчёт, из-за которого её открыли. */
+export function openSharedKey(onSaved) {
+  const S = foodStrings(), now = access.server?.ready ? access.server : null;
+  const mine = service => now?.service === service.id;
+  const limit = h("input", { type: "text", inputmode: "numeric", autocomplete: "off", value: String(now?.limit || 30) });
+  const submit = h("button", { class: "btn primary", type: "submit" }, S.save);
+  const fields = keyFields({
+    services: SERVER_SERVICES, service: now ? findService(now.service) : SERVER_SERVICES[0],
+    tail: s => (mine(s) ? now.tail : ""), modelOf: s => (mine(s) ? now.model : s.models[0].id)
+  });
+  const sh = sheet(h("form", { class: "stack", onsubmit: async e => {
+    e.preventDefault();
+    const { service, key, modelId } = fields.read();
+    if (!key && !mine(service)) { fields.fail(S.keyEmpty); return; }
+    if (!(await fields.attempt(submit, () => saveShared({ service: service.id, key, model: modelId, limit: Math.round(parseNum(limit.value) || 0) })))) return;
+    if (key && key === ownKey(service)) { removeOwnKey(service); useShared(); } // тот же ключ раньше ввели как свой
+    haptic("success");
+    toast(S.sharedSaved);
+    sh.close();
+    settingsChanged();
+    onSaved?.();
+  } }, fields.el, h("label", { class: "field" }, h("span", {}, S.limitLabel), limit), h("p", { class: "small muted" }, S.limitHint),
+    fields.message, submit, h("p", { class: "small muted" }, S.sharedPrivacy)), { title: S.sharedKey });
+}
+
 let settingsChanged = () => {};
 export const onSettingsChange = cb => { settingsChanged = cb; };
 
-/** Кнопки для того, кому считать пока нечем: попросить доступ к общему ключу или ввести свой. */
+/** Кнопки для того, кто пока не может считать: попросить доступ, а если «Еда» открыта — ввести общий ключ (владелец) или свой. */
 export function keyActions(retry) {
   const S = foodStrings();
   const box = h("div", { class: "stack fd-key-actions" });
   const button = (label, primary, onclick) => h("button", { class: "btn" + (primary ? " primary" : ""), type: "button", onclick }, label);
   const paint = () => {
-    const outside = access.known && !access.admin && !access.granted;
-    clear(box).append(...[
-      outside && access.requested ? h("p", { class: "small muted" }, S.accessAsked) : null,
-      outside && !access.requested ? button(S.askAccess, true, async e => {
+    if (!foodOpen()) {
+      clear(box).append(access.requested ? h("p", { class: "small muted" }, S.accessAsked) : button(S.askAccess, true, async e => {
         e.target.disabled = true;
         try { await askAccess(); haptic("success"); }
         catch (err) { console.warn("food access:", err); toast(S.accessFail); e.target.disabled = false; }
-      }) : null,
-      button(S.connectBtn, !outside, () => openAiSettings(retry))
-    ].filter(Boolean));
+      }));
+      return;
+    }
+    clear(box);
+    if (access.admin) box.append(button(S.sharedKeyBtn, true, () => openSharedKey(retry)));
+    box.append(button(access.admin ? S.ownKeyBtn : S.connectBtn, !access.admin, () => openAiSettings(retry)));
   };
   const off = onAccess(() => (box.isConnected ? paint() : off()));
   paint();

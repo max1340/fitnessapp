@@ -1,5 +1,6 @@
-// Общий ключ ИИ. Сам ключ лежит на сервере (worker/index.js) и сюда не приходит; кто допущен, записано в Firebase:
-// admins/{uid} — владелец, foodAccess/{uid} — открыт доступ, foodRequests/{uid} — человек попросил доступ.
+// Доступ к «Еде» и общий ключ ИИ. Сам ключ лежит на сервере (worker/index.js) и сюда не приходит; права записаны в Firebase:
+// admins/{uid} — владелец, foodAccess/{uid} — «Еда» открыта, foodRequests/{uid} — человек попросил доступ,
+// people/{uid} — кто пользуется приложением: строку о себе пишет сам человек, список видит только владелец.
 import { auth } from "./auth.js";
 import { watchRoot, updateRoot, lsGetUser, lsSetUser } from "./db.js";
 import { FOOD_SERVER } from "../firebase-config.js";
@@ -8,9 +9,10 @@ import { FoodAiError } from "./food.js";
 const TIMEOUT = 100000; // чуть дольше, чем сам сервер ждёт ИИ
 const OWNER_ONLY = ["key", "denied", "credit", "model"]; // чинит только владелец ключа
 
-/** known — база ответила; server — { ready, service, … } или null, пока сервер не ответил. */
-export const access = { admin: false, known: false, granted: false, requested: false, people: [], requests: [], server: null };
-let user = null;
+/** known — база ответила; users — все пользователи (только у владельца); server — { ready, service, … } или null, пока сервер не ответил. */
+const CLOSED = { admin: false, known: false, granted: false, requested: false, users: [], server: null };
+export const access = { ...CLOSED };
+let user = null, offs = [];
 const listeners = new Set();
 const changed = () => { for (const cb of [...listeners]) cb(); };
 export function onAccess(cb) { listeners.add(cb); return () => listeners.delete(cb); }
@@ -51,30 +53,64 @@ export async function loadStatus() {
 export async function saveShared(config) { access.server = await call("PUT", "/key", config); changed(); }
 export async function removeShared() { access.server = await call("DELETE", "/key"); changed(); }
 
-const people = map => Object.entries(map || {}).map(([uid, p]) => ({ uid, name: String(p?.name || ""), email: String(p?.email || ""), t: Number(p?.t) || 0 })).sort((a, b) => a.t - b.t);
-
-export function watchAccess(who) {
-  user = who;
-  if (!FOOD_SERVER) return;
-  const apply = () => {
-    lsSetUser(user.uid, "food:shared", access.admin || access.granted ? "1" : "");
-    if (!access.server) loadStatus().catch(e => console.warn("food server:", e.code));
-    changed();
+/** Один список из трёх: open — «Еда» открыта, asked — просит доступ, seen — когда последний раз входил. Владелец первый, дальше по имени. */
+function mergeUsers({ people, foodAccess, foodRequests }) {
+  const all = new Map();
+  const add = (map, extra) => {
+    for (const [uid, p] of Object.entries(map || {})) all.set(uid, { ...all.get(uid), uid, name: String(p?.name || ""), email: String(p?.email || ""), ...extra(p) });
   };
-  watchRoot("admins/" + user.uid, v => {
-    if (v === true && !access.admin) {
-      watchRoot("foodAccess", map => { access.people = people(map); changed(); });
-      watchRoot("foodRequests", map => { access.requests = people(map); changed(); });
-    }
-    access.admin = v === true;
-    apply();
-  });
-  watchRoot("foodAccess/" + user.uid, v => { access.known = true; access.granted = v !== null; apply(); });
-  watchRoot("foodRequests/" + user.uid, v => { access.requested = v !== null; changed(); });
+  add(foodRequests, () => ({ asked: true }));
+  add(foodAccess, () => ({ asked: false, open: true }));
+  add(people, p => ({ seen: Number(p?.t) || 0 }));
+  const label = p => p.name || p.email;
+  return [...all.values()].map(p => (p.uid === user.uid ? { ...p, me: true, open: true, asked: false } : p))
+    .sort((a, b) => !!b.me - !!a.me || label(a).localeCompare(label(b)));
 }
 
-/** База отвечает не сразу. Тому, у кого доступ уже был, не говорим «нужен ключ» раньше времени. */
+/** Строка о себе для панели управления: раз в день или когда сменилось имя. */
+export function introduce(who) {
+  if (!FOOD_SERVER || !who.email) return;
+  const me = { name: who.displayName || "", email: who.email }, mark = JSON.stringify([me, new Date().toDateString()]);
+  if (lsGetUser(who.uid, "introduced") === mark) return;
+  updateRoot({ ["people/" + who.uid]: card(me) }).then(() => lsSetUser(who.uid, "introduced", mark)).catch(e => console.warn("people:", e));
+}
+
+export function stopAccess() {
+  for (const off of offs) off?.();
+  offs = [];
+  user = null;
+  Object.assign(access, CLOSED);
+  changed();
+}
+
+/** page — открыта сама «Еда»: ей нужны ещё сервер и, если это владелец, список людей. */
+export function watchAccess(who, { page = false } = {}) {
+  stopAccess();
+  user = who;
+  if (!FOOD_SERVER) { changed(); return; }
+  introduce(who);
+  const watch = (path, cb) => offs.push(watchRoot(path, v => { if (user === who) { cb(v); changed(); } }));
+  const lists = {}, answered = new Set();
+  const own = (path, cb) => watch(path + "/" + who.uid, v => {
+    cb(v);
+    access.known = answered.add(path).size === 2;
+    if (access.known) lsSetUser(who.uid, "food:shared", access.admin || access.granted ? "1" : "");
+    if (page && !access.server) loadStatus().catch(e => console.warn("food server:", e.code));
+  });
+  own("admins", v => {
+    if (v === true && !access.admin && page) for (const name of ["people", "foodAccess", "foodRequests"])
+      watch(name, map => { lists[name] = map; access.users = mergeUsers(lists); });
+    access.admin = v === true;
+  });
+  own("foodAccess", v => { access.granted = v !== null; });
+  if (page) watch("foodRequests/" + who.uid, v => { access.requested = v !== null; });
+  changed();
+}
+
+/** База отвечает не сразу. Тому, у кого доступ уже был, не говорим «закрыто» раньше времени. */
 export const expectShared = () => !!FOOD_SERVER && !access.known && lsGetUser(user?.uid, "food:shared") === "1";
+/** Открыта ли человеку «Еда». Без сервера нет и панели управления, поэтому она открыта всем. */
+export const foodOpen = () => !FOOD_SERVER || access.admin || access.granted || expectShared();
 export function accessSettled() {
   if (!expectShared()) return Promise.resolve();
   return new Promise(resolve => {

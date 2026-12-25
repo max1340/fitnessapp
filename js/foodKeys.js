@@ -2,7 +2,7 @@
 import { getSpaceUser, lsGetUser, lsSetUser } from "./db.js";
 import { FoodAiError } from "./food.js";
 import { findService, estimateMeal } from "./foodAi.js";
-import { accessSettled, askServer, sharedReady } from "./foodServer.js";
+import { accessSettled, askServer, foodOpen, sharedReady } from "./foodServer.js";
 
 // Ключ и модель запоминаются отдельно для каждого сервиса.
 const get = slot => lsGetUser(getSpaceUser(), "food:" + slot);
@@ -28,7 +28,7 @@ export function saveOwn(service, key, modelId) {
 
 /** Общий ключ стоит по умолчанию у всех, кому он открыт; свой используется, если его выбрали в настройках. */
 export const usesShared = () => sharedReady() && !(get("source") === "own" && ownKey());
-export const canCount = () => usesShared() || !!ownKey();
+export const canCount = () => foodOpen() && (usesShared() || !!ownKey());
 
 export async function calculate({ run, base64, hint, items, lang, signal }) {
   await accessSettled();
