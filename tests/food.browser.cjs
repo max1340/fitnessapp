@@ -68,6 +68,7 @@ async function answerServer(route, ai) {
   const action = `${request.method()} ${new URL(request.url()).pathname}`;
   const status = () => send(server.config ? { ready: true, service: server.config.service, ...(server.admin && { model: server.config.model, limit: server.config.limit, tail: server.config.key.slice(-4) }) } : { ready: false, service: null });
   if (action === "GET /status") return status();
+  if (action === "GET /usage") return send(server.usage || {});
   if (action === "DELETE /key") { server.config = null; return status(); }
   const body = request.postDataJSON();
   if (action === "PUT /key") {
@@ -108,7 +109,8 @@ async function open(browser, name, { remote = {}, server = null, first = ".fd-su
       sessionStorage.setItem("remote", JSON.stringify(map));
       if (p === "fitnessApp") for (const [path, cb] of watchers) if (/\/(food|people)/.test(path)) cb({ val: () => remoteRead(path) }); // доступ меняется на лету
     };
-    window.remoteWatch = (path, cb) => {
+    window.remoteWatch = (path, cb, denied) => {
+      if (sessionStorage.denied && /\/sessions$/.test(path) && !path.includes("/tester1/")) { queueMicrotask(() => denied?.(new Error("permission_denied"))); return () => {}; }
       if (!sessionStorage.silent) { watchers.push([path, cb]); queueMicrotask(() => cb({ val: () => remoteRead(path) })); }
       return () => { const i = watchers.findIndex(w => w[1] === cb); if (i >= 0) watchers.splice(i, 1); };
     };
@@ -517,11 +519,11 @@ async function diary(browser) {
   assert.deepEqual(errors, []);
 }
 
-/** Общий ключ: запрос доступа, панель управления, расчёт через сервер, итоги недели, запуск с иконки. */
-async function sharing(browser) {
-  const me = "tester1", root = "fitnessApp/";
-  const someone = { name: "Мария", email: "maria@example.org", t: Date.now() };
+const me = "tester1", root = "fitnessApp/";
+const someone = { name: "Мария", email: "maria@example.org", t: Date.now() };
 
+/** Общий ключ у того, кому «Еду» открывает владелец: запрос доступа, расчёт через сервер, свой ключ. */
+async function guest(browser) {
   // Закрытая «Еда»: только просьба о доступе, даже если на телефоне есть свой ключ. Откроют доступ — страница оживает сама.
   const guest = await open(browser, "guest", { first: ".fd-key-actions", server: { config: { service: "openrouter", key: KEYS.openrouter }, calls: [] } });
   await guest.page.getByText("«Еда» пока закрыта").waitFor();
@@ -595,7 +597,7 @@ async function sharing(browser) {
   await guest.page.locator("#splash").waitFor({ state: "detached" });
   await guest.page.locator("#settings-btn").tap();
   await guest.page.getByText("Калории по фото").waitFor();
-  assert.equal(await guest.page.getByText("Кому открыта «Еда»").count(), 0);
+  assert.equal(await guest.page.getByText("Люди, тренировки и расходы").count(), 0);
   await guest.closeSheet();
   await guest.sheetsClosed();
   await grant(null);
@@ -622,10 +624,18 @@ async function sharing(browser) {
   await guest.page.reload();
   await guest.page.locator(".fd-summary").waitFor();
   assert.deepEqual(guest.errors, []);
+}
 
-  // Владелец: вводит ключ, видит запрос и всех пользователей, открывает и закрывает доступ.
-  const boss = await open(browser, "owner", { server: { admin: true, config: null, calls: [] },
-    remote: { [root + "admins/" + me]: true, [root + "foodRequests/maria1"]: someone,
+/** Владелец: вводит ключ, видит запрос и всех пользователей, открывает и закрывает доступ, смотрит тренировки и расходы. */
+async function owner(browser) {
+  const DAY = 864e5, day = new Date().toISOString().slice(0, 10), old = "2025-11-20";
+  const set = (weight, reps, extra) => ({ weight, reps, done: true, isWarmup: false, ...extra });
+  const workout = (id, ago, minutes) => ({ id, status: "done", programName: "Верх тела", startedAt: Date.now() - ago * DAY, durationMin: minutes,
+    entries: [{ exerciseId: "x1", exerciseName: "Жим лёжа", unit: "kg", order: 0, sets: [set(20, 15, { isWarmup: true }), set(60, 8), set(60, 7), set(62.5, 6)] },
+      { exerciseId: "x2", exerciseName: "Подтягивания", unit: "kg", order: 1, sets: { 0: set(0, 10), 2: set(0, 8) } }, { exerciseId: "x3", exerciseName: "Не делал", unit: "kg", order: 2, sets: [set(50, 8, { done: false })] }] });
+  const trained = Object.fromEntries([1, 3, 6, 9, 13, 20, 40].map((ago, i) => [root + "users/ivan01/sessions/w" + i, workout("w" + i, ago, 50 + i)]));
+  const boss = await open(browser, "owner", { server: { admin: true, config: null, calls: [], usage: { ivan01: { [old]: { count: 21, cost: 0.4 }, [day]: { count: 2, cost: 0.0166 } }, gone01: { [day]: { count: 10, cost: 0.1 } } } },
+    remote: { ...trained, [root + "users/" + me + "/sessions/now"]: { id: "now", status: "active", startedAt: Date.now() - 6e5 }, [root + "admins/" + me]: true, [root + "foodRequests/maria1"]: someone,
       [root + "people/maria1"]: someone, [root + "people/ivan01"]: { name: "", email: "ivan.ivanov.with.a.long.address@example.org", t: Date.now() - 864e5 } } });
   // Главная кнопка вводит общий ключ. Если ключ всё же ввели как свой, после сохранения общим копия уходит с телефона.
   await boss.button("Ввести общий ключ").tap();
@@ -669,17 +679,22 @@ async function sharing(browser) {
   await boss.shot("key");
   await boss.noOverflow("shared key");
   await boss.button("Сохранить").tap();
-  await boss.page.getByText("До 12 расчётов в день").waitFor();
+  await sharedRow.getByText("OpenRouter").waitFor();
+  assert.equal(boss.ai.server.config.limit, 12);
   assert.equal(await boss.page.evaluate(k => JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]).includes(k), KEYS.openrouter), false, "the shared key is not kept on the phone");
   await boss.page.getByText("maria@example.org").waitFor();
-  const rows = () => boss.page.locator(".ad-users .fd-name").allTextContents(), allowed = () => boss.page.evaluate(() => Object.keys(remoteRead("fitnessApp/foodAccess") || {}).sort());
+  const rows = () => boss.page.locator(".ad-users .grow > span").allTextContents(), subs = () => boss.page.locator(".ad-users .grow > small").allTextContents(), allowed = () => boss.page.evaluate(() => Object.keys(remoteRead("fitnessApp/foodAccess") || {}).sort());
   const ivan = "ivan.ivanov.with.a.long.address@example.org";
-  assert.deepEqual(await rows(), ["Алексей", ivan]);
+  await boss.page.getByText("Это вы, тренируется сейчас").waitFor();
+  assert.deepEqual([await rows(), await subs()], [["Алексей", "ivan.ivanov.with.a.long.address"], ["Это вы, тренируется сейчас", "Тренировка вчера"]]);
+  const plain = async locator => (await locator.allTextContents()).map(s => s.replace(/\s/g, " "));
+  assert.deepEqual(await plain(boss.page.locator("#view .fd-value")), ["0 $", "0,12 $", "OpenRouter"], "own month, everybody's month, the key");
   assert.equal(await boss.page.getByRole("searchbox").isVisible(), false, "a short list needs no search");
   await boss.page.getByText("Общий ключ сохранён").waitFor({ state: "hidden" });
   for (const [width, height] of [[390, 844], [320, 640], [1280, 800]]) {
     await boss.page.setViewportSize({ width, height });
     await boss.noOverflow("panel " + width);
+    assert.ok(await boss.page.evaluate(() => [...document.querySelectorAll(".ad-users .grow > *")].every(el => el.getClientRects().length === 1 && el.offsetHeight < 32)), "names and emails stay on one line");
     await boss.shot("panel-" + width);
   }
   await boss.page.setViewportSize({ width: 390, height: 844 });
@@ -688,10 +703,50 @@ async function sharing(browser) {
   assert.deepEqual(await allowed(), ["maria1"]);
   assert.equal((await boss.page.evaluate(() => remoteRead("fitnessApp/foodAccess/maria1"))).email, someone.email);
   const toggle = email => boss.page.getByRole("checkbox", { name: "Доступ к «Еде»: " + email });
-  assert.deepEqual([await toggle(someone.email).isChecked(), await toggle(ivan).isChecked()], [true, false]);
-  // Открыть можно любому, запрос не нужен.
+  const person = async uid => { await boss.page.locator(`[data-uid=${uid}]`).tap(); await boss.page.locator(".ad-person").waitFor(); };
+  const leave = async () => { await boss.closeSheet(); await boss.sheetsClosed(); };
+  await person("maria1");
+  assert.equal(await toggle(someone.email).isChecked(), true);
+  await boss.page.getByText("Тренировок пока нет.").waitFor();
+  await boss.page.getByText("Пока ничего не потрачено.").waitFor();
+  await leave();
+
+  // Экран человека: доступ, тренировки, расходы. Открыть «Еду» можно любому, запрос не нужен.
+  await person("ivan01");
+  assert.equal(await toggle(ivan).isChecked(), false);
+  assert.deepEqual([await boss.page.locator(".ad-who h3").textContent(), await boss.page.locator(".ad-who p").textContent()], [ivan.split("@")[0], ivan]);
+  assert.equal(await boss.page.locator(".ad-train .fd-total").textContent(), "6тренировок за 30 дней");
+  assert.deepEqual(await plain(boss.page.locator(".ad-train .fd-fact strong")), ["вчера", "7", "53 мин", "7 650 кг"]);
+  assert.equal(await boss.page.locator(".ad-week").count(), 8);
+  assert.equal((await boss.page.locator(".ad-week small").allTextContents()).reduce((a, n) => a + Number(n), 0), 7);
+  assert.deepEqual(await plain(boss.page.locator(".ad-person .fd-value")), ["0,02 $", "0,40 $", "0,42 $"]);
+  assert.match(await boss.page.locator(".ad-person").innerText(), /23 расчёта/);
+  assert.match(await boss.page.locator(".ad-person").innerText(), /Учёт идёт с 20 ноя 2025/);
   await toggle(ivan).tap();
   await boss.page.waitForFunction(() => remoteRead("fitnessApp/foodAccess/ivan01"));
+  await boss.page.locator(".ad-person").getByText("его ли это аккаунт").waitFor({ state: "detached" });
+  for (const [width, height] of [[320, 640], [1280, 800], [390, 844]]) {
+    await boss.page.setViewportSize({ width, height });
+    await boss.noOverflow("person " + width);
+    await boss.shot("person-" + width);
+  }
+  const history = boss.page.locator(".ad-person button.fd-row");
+  assert.equal(await history.count(), 5);
+  await boss.button("Показать ещё").tap();
+  assert.equal(await history.count(), 7);
+  assert.equal(await boss.button("Показать ещё").isVisible(), false);
+  await history.first().tap();
+  await boss.page.getByText("Жим лёжа").waitFor();
+  const done = boss.page.locator(".sheet-wrap").last();
+  assert.deepEqual(await plain(done.locator(".fd-row")), ["Жим лёжа60 кг × 8, 7; 62,5 кг × 6", "Подтягивания10, 8 повт."], "no warm-ups and nothing that was not done");
+  assert.deepEqual((await plain(done.locator(".fd-fact strong"))).slice(1), ["50 мин", "1 275 кг", "2"]);
+  await boss.noOverflow("workout");
+  await boss.shot("workout");
+  await boss.closeSheet();
+  await done.waitFor({ state: "attached" });
+  await boss.page.waitForFunction(() => document.querySelectorAll(".sheet-wrap").length === 1);
+  await leave();
+  assert.deepEqual([await rows(), await boss.page.locator(".ad-users h2").allTextContents()], [["Алексей", "Мария", "ivan.ivanov.with.a.long.address"], ["Кому открыта «Еда»"]]);
   await boss.shot("users");
   // Людей стало много — появляется поиск.
   await boss.page.evaluate(() => remoteWrite("fitnessApp", Object.fromEntries(Array.from({ length: 7 }, (_, i) => ["people/guest" + i, { name: "Гость " + i, email: `guest${i}@example.org`, t: 1 }]))));
@@ -704,13 +759,17 @@ async function sharing(browser) {
   assert.equal((await rows()).length, 10);
   await boss.shot("many");
   assert.equal((await boss.page.evaluate(() => remoteRead("fitnessApp/foodAccess/ivan01"))).email, ivan);
+  await person("maria1");
   await toggle(someone.email).tap();
   await boss.page.waitForFunction(() => !remoteRead("fitnessApp/foodAccess/maria1"));
   assert.deepEqual(await allowed(), ["ivan01"]);
+  await leave();
+  await person("ivan01");
   await boss.page.evaluate(() => { failWrite = true; });
   await toggle(ivan).tap();
   await boss.page.getByText("Не получилось").waitFor();
   assert.equal(await toggle(ivan).isChecked(), true, "a failed change does not look done");
+  await leave();
   await boss.page.evaluate(() => { failWrite = true; remoteWrite("fitnessApp", { "foodRequests/maria1": { name: "", email: "maria@example.org", t: 1 } }); });
   await boss.button("Отклонить: maria@example.org").tap();
   await boss.page.getByText("Не получилось").waitFor();
@@ -733,14 +792,22 @@ async function sharing(browser) {
   assert.equal(boss.ai.server.config, null);
   await boss.sheetsClosed();
   boss.ai.server.config = kept;
-  // Сервер не ответил: видно почему, и можно повторить.
-  await boss.page.route("**/status", route => route.abort());
+  // Сервер не ответил или база не пустила: видно почему, список людей и доступ работают, и можно повторить.
+  for (const path of ["**/status", "**/usage"]) await boss.page.route(path, route => route.abort());
+  await boss.page.evaluate(() => { sessionStorage.denied = "1"; });
   await boss.page.reload();
   await boss.page.getByText("Нет связи").waitFor();
+  assert.equal((await subs())[1], ivan, "nothing is known about the workouts");
+  await person("ivan01");
+  await boss.page.getByText("Не удалось загрузить тренировки").waitFor();
+  assert.deepEqual(await plain(boss.page.locator(".ad-person .fd-value")), ["–"]);
   await toggle(ivan).waitFor();
-  await boss.page.unroute("**/status");
+  await leave();
+  for (const path of ["**/status", "**/usage"]) await boss.page.unroute(path);
   await sharedRow.tap();
-  await sharedRow.getByText("OpenRouter …good").waitFor();
+  await sharedRow.getByText("OpenRouter").waitFor();
+  await boss.page.getByText("0,12").waitFor();
+  await boss.page.evaluate(() => { delete sessionStorage.denied; });
   await boss.page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   await boss.shot("panel-light");
   await boss.page.getByRole("link", { name: "Назад" }).tap();
@@ -756,19 +823,21 @@ async function sharing(browser) {
   await boss.page.locator("#food-btn").waitFor();
   await boss.page.locator("#splash").waitFor({ state: "detached" });
   await boss.page.locator("#settings-btn").tap();
-  await boss.page.getByText("Кому открыта «Еда»").waitFor();
+  await boss.page.getByText("Люди, тренировки и расходы").waitFor();
   await boss.shot("settings-row");
-  await boss.page.getByText("Кому открыта «Еда»").tap();
+  await boss.page.getByText("Люди, тренировки и расходы").tap();
   await boss.page.waitForURL("**/admin.html");
-  await toggle(ivan).waitFor();
+  await boss.page.getByText("Тренировка вчера").waitFor();
   await boss.page.getByRole("link", { name: "Назад" }).tap();
   await boss.page.waitForURL("https://fitness.invalid/#/settings");
   await boss.page.evaluate(() => { sessionStorage.guest = "1"; });
   await boss.page.goto("https://fitness.invalid/admin.html");
   await boss.page.getByText("Войдите в аккаунт владельца").waitFor();
   assert.deepEqual(boss.errors, []);
+}
 
-  // Итоги недели.
+/** Итоги недели и запуск с иконки. */
+async function week(browser) {
   const monday = new Date(); monday.setHours(12, 0, 0, 0); monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7 - 7);
   const at = i => new Date(monday).setDate(monday.getDate() + i), meta = root + `users/${me}/meta/`;
   const meal = (i, kcal, p) => ({ id: "food-w" + i, t: at(i), title: "Обед", items: [{ name: "x", grams: 100, kcal, p, f: 1, c: 1 }] });
@@ -968,7 +1037,7 @@ async function connection(browser, name) {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
     // node tests/food.browser.cjs diary — только один сценарий
-    const only = process.argv[2], scenarios = { diary, sharing, ...Object.fromEntries(Object.keys(KEYS).map(name => [name, b => connection(b, name)])) };
+    const only = process.argv[2], scenarios = { diary, guest, owner, week, ...Object.fromEntries(Object.keys(KEYS).map(name => [name, b => connection(b, name)])) };
     const parts = await Promise.allSettled(Object.entries(scenarios).filter(([name]) => !only || name === only).map(([, run]) => run(browser)));
     for (const p of parts) if (p.status === "rejected") { console.error(p.reason); process.exitCode = 1; }
     if (!process.exitCode) console.log("Chrome: food diary, photo, text, background counting, shared key, week, shortcuts, OpenRouter, Google and Claude passed");

@@ -9,8 +9,9 @@ import { FoodAiError } from "./food.js";
 const TIMEOUT = 100000; // чуть дольше, чем сам сервер ждёт ИИ
 const OWNER_ONLY = ["key", "denied", "credit", "model"]; // чинит только владелец ключа
 
-/** known — база ответила; users — все пользователи (только у владельца); server — { ready, service, … } или null, пока сервер не ответил; trouble — код ошибки, если не смог. */
-const CLOSED = { admin: false, known: false, granted: false, requested: false, users: [], server: null, trouble: "" };
+/** known — база ответила; users — все пользователи (только у владельца); server — { ready, service, … } или null, пока сервер не ответил; trouble — код ошибки, если не смог;
+    usage — расходы на общий ключ { uid: { "2026-12-26": { count, cost } } } или null, пока не загружены. */
+const CLOSED = { admin: false, known: false, granted: false, requested: false, users: [], server: null, trouble: "", usage: null };
 export const access = { ...CLOSED };
 let user = null, offs = [];
 const listeners = new Set();
@@ -53,6 +54,8 @@ export function loadStatus() {
     console.warn("food server:", e.code);
   }).finally(() => { asking = null; changed(); });
 }
+/** Расходы нужны только странице владельца. */
+export const loadUsage = () => call("GET", "/usage").then(usage => { access.usage = usage; changed(); }, e => console.warn("food usage:", e.code));
 export async function saveShared(config) { access.server = await call("PUT", "/key", config); changed(); }
 export async function removeShared() { access.server = await call("DELETE", "/key"); changed(); }
 

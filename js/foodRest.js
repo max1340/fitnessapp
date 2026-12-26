@@ -1,5 +1,5 @@
 // OpenRouter и Google (Gemini API) обычными запросами fetch: SDK для двух адресов не нужен.
-import { FoodAiError } from "./food.js";
+import { FoodAiError, paid } from "./food.js";
 
 const TIMEOUT = 90000;
 const MAX_TOKENS = 8000; // вместе с рассуждениями; OpenRouter заранее проверяет, хватит ли на это баланса
@@ -93,7 +93,8 @@ export const openrouter = {
         provider: { require_parameters: true } // только к поставщикам, которые соблюдают схему
       })
     } });
-    return { text: openrouterText(body), model: body.model || modelId, cost: Number.isFinite(body.usage?.cost) ? body.usage.cost : null };
+    const cost = Number.isFinite(body.usage?.cost) ? body.usage.cost : null;
+    return { text: paid(cost, () => openrouterText(body)), model: body.model || modelId, cost };
   }
 };
 
@@ -131,6 +132,7 @@ export const google = {
       contents: [{ role: "user", parts: [{ text }, ...(base64 ? [{ inlineData: { mimeType: "image/jpeg", data: base64 } }] : [])] }],
       generationConfig: { maxOutputTokens: MAX_TOKENS, ...(schema && { responseFormat: { text: { mimeType: "APPLICATION_JSON", schema } } }) }
     } });
-    return { text: googleText(body), model: body.modelVersion || modelId, cost: googleCost(body.usageMetadata, this.models.find(m => m.id === modelId)) };
+    const cost = googleCost(body.usageMetadata, this.models.find(m => m.id === modelId));
+    return { text: paid(cost, () => googleText(body)), model: body.modelVersion || modelId, cost };
   }
 };

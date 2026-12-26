@@ -1920,6 +1920,16 @@ input[type="checkbox"]:not(.ios-switch):checked::after { transform: rotate(-45de
 .sheet-grab { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); width: 36px; height: 4px; border-radius: 99px; background: var(--line); }
 .sheet-head h2 { flex: 1; font-size: 18px; }
 .sheet-body { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 16px; flex: 1; overscroll-behavior: contain; }
+/* iOS сообщает странице высоту без строки состояния (WebKit 313800), и низ листа стоит выше края экрана: запас под полоску «домой» почти не нужен.
+   Класс ставит js/theme-init.js. */
+:root.short-view .sheet { --safe-b: 8px; }
+.sheet .builder-sticky-footer { padding-bottom: 12px; } /* запас под полоску «домой» уже есть у самого листа */
+@media (max-width: 699px) {
+  /* Во весь экран и цветом страницы: иначе на айфоне сверху и снизу видны полосы. */
+  .sheet { border-left: 0; border-right: 0; }
+  .sheet.full { height: 100%; max-height: none; border: 0; border-radius: 0; padding-top: var(--safe-t); }
+  .sheet.full .sheet-grab { display: none; }
+}
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--nav-h) + var(--safe-b) + 84px); z-index: 60; background: var(--inv-bg); color: var(--inv-fg); padding: 10px 16px; border-radius: 99px; font-size: 14px; max-width: 90vw; }
 
 /* ---------- Календарная сетка активности (Heatmap) ---------- */

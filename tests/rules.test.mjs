@@ -59,7 +59,7 @@ const person = who => ({ name: "Имя", email: who.token.email, t: 1 });
 const base = { fitnessApp: {
   admins: { boss: true }, foodAccess: { friend: person(friend) }, foodRequests: { stranger: person(stranger) },
   people: { friend: person(friend) },
-  users: { friend: { meta: { "food-1": { id: "food-1" } } } }
+  users: { friend: { meta: { "food-1": { id: "food-1" } }, sessions: { s1: { id: "s1" } }, programs: { p1: { id: "p1" } }, exercises: { e1: { id: "e1" } } } }
 } };
 const read = (auth, path) => allowed(".read", "fitnessApp/" + path, { auth, before: base }).ok;
 const write = (auth, path, value) => {
@@ -115,6 +115,15 @@ test("lists of people are for the owner, everyone else sees only their own line"
   }
   assert.equal(read(friend, "admins/friend"), true);
   assert.equal(read(friend, "admins/boss"), false);
+});
+
+test("the owner of the app sees workouts, but only to read", () => {
+  for (const path of ["users/friend/sessions", "users/friend/sessions/s1"]) assert.deepEqual([friend, boss, stranger, null].map(who => read(who, path)), [true, true, false, false], path);
+  for (const path of ["users", "users/friend", "users/friend/programs", "users/friend/exercises"]) assert.equal(read(boss, path), false, path);
+  assert.equal(write(boss, "users/friend/sessions/s1", { id: "s1" }), false);
+  assert.equal(write(boss, "users/friend/sessions/s1", null), false);
+  assert.equal(write(friend, "users/friend/sessions/s1", { id: "s1" }), true);
+  assert.equal(write({ uid: "nobody", token: {} }, "users/friend/sessions/s1", { id: "s1" }), false);
 });
 
 test("diaries stay private, even from the owner of the key", () => {

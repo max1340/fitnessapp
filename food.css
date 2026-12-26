@@ -2,9 +2,7 @@
    на экран, без рамок, остальное строками, как в настройках телефона. */
 :root { --col: 640px; --thumb: #5B5B60; }
 :root[data-theme="light"] { --card: #FFFFFF; --row: #E9E9ED; --thumb: #FFFFFF; }
-/* iOS сообщает странице высоту без строки состояния (WebKit 313800), и её низ стоит выше края экрана: запас под полоску «домой» почти не нужен.
-   Класс ставит js/theme-init.js. */
-:root.short-view { --safe-b: 8px; }
+:root.short-view { --safe-b: 8px; } /* зачем — в styles.css рядом с .sheet.full */
 
 .btn { border-color: transparent; border-radius: var(--r-chip); }
 .btn.primary { border-color: transparent; }
@@ -34,11 +32,10 @@ textarea { padding: 14px 16px; background: var(--card); resize: none; }
 button.fd-row { cursor: pointer; touch-action: manipulation; }
 button.fd-row:active { background: var(--row); }
 button.fd-row:focus-visible { outline: 2px solid var(--fg); outline-offset: -3px; border-radius: 24px; }
-.fd-row .grow { display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.fd-row .grow { display: flex; flex-direction: column; min-width: 0; overflow-wrap: break-word; }
 .fd-row small { color: var(--mut); }
 .fd-row > svg { flex: none; color: var(--mut); }
 .fd-value { flex: 0 1 auto; max-width: 60%; color: var(--mut); text-align: right; overflow-wrap: anywhere; }
-.fd-name { font-weight: 600; }
 .fd-row input:not(.ios-switch), .fd-row select { flex: 1 1 0; min-width: 0; min-height: 38px; padding: 0; border: 0; border-radius: 0; background-color: transparent; }
 .fd-number input { text-align: right; }
 .fd-number .grow, .fd-row .grow:has(+ .fd-seg) { flex: 0 0 auto; }
@@ -59,10 +56,7 @@ button.fd-row:focus-visible { outline: 2px solid var(--fg); outline-offset: -3px
 .fd-form form { gap: 16px; }
 .fd-form form > .fd-note { padding-top: 0; }
 @media (max-width: 699px) {
-  /* Во весь экран и цветом страницы: иначе на айфоне сверху и снизу видны полосы. */
-  .sheet.full { height: 100%; max-height: none; border-radius: 0; padding-top: var(--safe-t); }
   .sheet.full .sheet-head { padding-top: 8px; }
-  .sheet.full .sheet-grab { display: none; }
 }
 
 /* ---------- День ---------- */
@@ -168,14 +162,38 @@ button.fd-row:focus-visible { outline: 2px solid var(--fg); outline-offset: -3px
 .ad-ava { flex: none; display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; background: var(--row); color: var(--mut); font-size: 14px; font-weight: 700; }
 .ad-view .fd-row { min-height: 60px; }
 .ad-view .fd-row:has(> .ad-ava)::before { left: 68px; }
-.ad-request { flex-wrap: wrap; }
-.ad-request .grow { flex-basis: 150px; }
-.ad-actions { display: flex; gap: 8px; }
-.ad-actions .btn { min-height: 40px; padding: 0 16px; }
+.ad-view > .stack .stack { gap: 24px; }
+.ad-users .grow > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ad-view .fd-row:has(> .ad-ava) .grow > span { font-weight: 600; }
+.ad-view .fd-value { flex: none; }
+.ad-request { flex-wrap: wrap; padding-block: 12px; }
+.ad-request .grow { flex: 1 0 calc(100% - 52px); max-width: calc(100% - 52px); }
+.ad-actions { display: flex; flex: 1 0 100%; gap: 8px; }
+.ad-actions .btn { flex: 1; min-height: 44px; }
 .ad-search { padding: 0 16px; }
 .ad-switch { flex: none; display: flex; align-items: center; justify-content: flex-end; width: 62px; min-height: 44px; cursor: pointer; }
 .ad-switch .ios-switch:not(:checked) { border-color: var(--mut); }
 .ad-switch .ios-switch:not(:checked)::after { background: var(--mut); }
+
+/* Экран человека */
+.ad-sheet .sheet-head { padding-block: 4px; }
+.ad-sheet .sheet-head h2 { font-size: 0; }
+.ad-person { gap: 28px; padding-bottom: 20px; }
+.ad-person > div:empty { display: none; }
+.ad-who { display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; overflow-wrap: anywhere; }
+.ad-who h3 { max-width: 100%; overflow: hidden; overflow-wrap: normal; text-overflow: ellipsis; font-size: 24px; font-weight: 700; line-height: 1.3; }
+.ad-ava.big { width: 76px; height: 76px; margin-bottom: 10px; background: var(--card); font-size: 26px; }
+.ad-wait { text-align: center; }
+.ad-train { gap: 20px; }
+.ad-weeks { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; align-items: end; height: 96px; }
+.ad-week { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.ad-week small { font-size: 13px; font-weight: 600; line-height: 1.3; }
+.ad-week span { width: min(26px, 70%); border-radius: 8px 8px 4px 4px; background: var(--fg); }
+.ad-week.none span { border-radius: 2px; background: var(--mut); opacity: .4; }
+.ad-ends { display: flex; justify-content: space-between; margin-top: 8px; color: var(--mut); }
+.ad-ends small { font-size: 13px; }
+.ad-person .stack { gap: 28px; }
+.ad-more { align-self: center; margin-top: -16px; }
 
 @media (min-width: 700px) { .sheet { border-radius: 28px; } }
 @media (min-width: 980px) { .view.ad-view:not(.enter) > .stack { display: flex; } } /* styles.css делит такие блоки на две колонки */

@@ -1,5 +1,5 @@
 // Задание для модели и разбор её ответа. Без DOM и списка сервисов: этот же код работает на сервере (worker/index.js).
-import { cleanItem, isEmptyItem, FoodAiError } from "./food.js";
+import { cleanItem, isEmptyItem, paid, FoodAiError } from "./food.js";
 
 const number = { type: "number" };
 const SCHEMA = {
@@ -75,5 +75,5 @@ export async function estimate(service, { key, modelId, base64 = "", hint = "", 
     if (e.code !== "request") throw e;
     return ask(systemPrompt(lang) + "\n\n" + FORMAT); // отклонённый запрос бесплатный; причина могла быть в схеме
   });
-  return { ...readAnswer(answer.text), model: answer.model, cost: answer.cost };
+  return { ...paid(answer.cost, () => readAnswer(answer.text)), model: answer.model, cost: answer.cost };
 }

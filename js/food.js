@@ -53,6 +53,11 @@ export function readMeal(doc) {
   };
 }
 
+/** Ответ ИИ бывает негодным, но деньги за него уже взяли: цена уходит вместе с ошибкой. */
+export function paid(cost, read) {
+  try { return read(); } catch (e) { e.cost = cost; throw e; }
+}
+
 export const isSameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
 
 /** Соседний день. Через setDate, чтобы перевод часов не сдвигал дату. */

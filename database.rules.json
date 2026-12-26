@@ -14,6 +14,8 @@
             "$id": { ".validate": "newData.hasChild('id') && newData.child('id').val() === $id" }
           },
           "sessions": {
+            ".read": "auth != null && root.child('fitnessApp/admins').child(auth.uid).val() === true",
+            ".indexOn": ["startedAt"],
             "$id": { ".validate": "newData.hasChild('id') && newData.child('id').val() === $id" }
           },
           "meta": {

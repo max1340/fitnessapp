@@ -1,6 +1,6 @@
 // Service worker: app shell (precache) + runtime-кэш модулей Firebase с CDN gstatic.
 // Увеличивайте CACHE_VERSION при каждом релизе, чтобы клиенты обновили оболочку.
-const CACHE_VERSION = "v84";
+const CACHE_VERSION = "v85";
 const SHELL_CACHE = "fitness-shell-" + CACHE_VERSION;
 const RUNTIME_CACHE = "fitness-runtime-" + CACHE_VERSION;
 
@@ -11,7 +11,7 @@ const SHELL = [
   "js/recap.js", "js/recapStrings.js", "js/views/recap.js", "js/backups.js", "js/views/recovery.js", "js/views/history.js", "js/views/settings.js", "js/views/entryCard.js", "js/views/desktopViews.js",
   // vendor/anthropic.js сюда не входит: он нужен только вместе с сетью и докачивается при первом фото
   "js/food.js", "js/foodAi.js", "js/foodRest.js", "js/foodClaude.js", "js/foodApp.js", "js/foodPhotos.js", "js/foodStrings.js",
-  "js/foodEstimate.js", "js/foodServer.js", "js/foodKeys.js", "js/foodJobs.js", "js/foodMeal.js", "js/foodSettings.js", "js/foodList.js", "js/adminApp.js", "js/foodWeek.js",
+  "js/foodEstimate.js", "js/foodServer.js", "js/foodKeys.js", "js/foodJobs.js", "js/foodMeal.js", "js/foodSettings.js", "js/foodList.js", "js/adminApp.js", "js/adminPerson.js", "js/adminStats.js", "js/foodWeek.js",
   "icons/icon.svg", "icons/icon-maskable.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/icon-maskable-512.png", "icons/apple-touch-icon.png"
 ];
 // Основные модули Firebase кэшируем сразу (best effort), остальные чанки — при первом обращении.

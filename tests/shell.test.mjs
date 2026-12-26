@@ -240,6 +240,28 @@ test("closing by button, backdrop, swipe or Escape leaves no history entry", asy
   }
 });
 
+test("full sheets cover the whole screen without strips above and below", async t => {
+  const page = await (await app(t))();
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34 } });
+  const opened = { settings: "m.openSettings()", exercises: "m.openExerciseForm(state.exercises[0])", programs: "m.openProgramEditor(state.programs[0])" };
+  for (const short of [false, true]) { // iOS с ошибкой 313800 отдаёт странице меньше высоты
+    await page.evaluate(on => document.documentElement.classList.toggle("short-view", on), short);
+    for (const [file, call] of Object.entries(opened)) {
+      await page.evaluate(`import("/js/views/${file}.js").then(async m => { const { state } = await import("/js/store.js"); ${call}; })`);
+      await sheets(page).waitFor();
+      await settle(page);
+      const seen = await page.evaluate(() => {
+        const el = document.querySelector(".sheet-wrap:not(.closing) .sheet"), { x, y, width, height } = el.getBoundingClientRect(), style = getComputedStyle(el);
+        return [x, y, width, height, style.backgroundColor === getComputedStyle(document.body).backgroundColor, style.paddingTop, style.paddingBottom, style.borderTopLeftRadius];
+      });
+      assert.deepEqual(seen, [0, 0, 390, 844, true, "59px", short ? "8px" : "34px", "0px"], file);
+      await page.evaluate(() => import("/js/ui.js").then(ui => { ui.closeTopSheet(); }));
+      await settle(page);
+    }
+  }
+});
+
 test("one Escape closes one sheet", async t => {
   const { page } = await onPrograms(t);
   await openSheet(page, "Первый");

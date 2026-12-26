@@ -46,7 +46,7 @@ test("strangers, forged and missing tokens get nothing", async t => {
   const { send, saveKey, calls } = setup(t);
   await saveKey();
   calls.length = 0;
-  for (const [path, method] of [["/estimate", "POST"], ["/key", "PUT"], ["/key", "DELETE"], ["/status", "GET"]]) {
+  for (const [path, method] of [["/estimate", "POST"], ["/key", "PUT"], ["/key", "DELETE"], ["/status", "GET"], ["/usage", "GET"]]) {
     const body = method === "GET" ? undefined : { photo, run: "1", service: "openrouter", key: "mine", model: "m" };
     assert.deepEqual((await send(method, path, null, body)).json.error.code, "auth");
     assert.deepEqual((await send(method, path, "nobody_uid", body)).json.error.code, "access");
@@ -113,6 +113,37 @@ test("a repeated question is paid once and the daily limit holds", async t => {
   store.map.get("answer:friend_uid:b").at = 0;
   assert.equal((await send("POST", "/estimate", "friend_uid", { photo, run: "c" })).status, 200, "a new day");
   assert.equal(store.map.has("answer:friend_uid:b"), false, "old answers are deleted");
+});
+
+test("the owner sees what everyone has spent, including answers that were paid for but useless", async t => {
+  const good = { model: "m", usage: { cost: 0.01 }, choices: [{ finish_reason: "stop", message: { content: JSON.stringify(LUNCH) } }] };
+  let reply = good;
+  const { send, saveKey, store } = setup(t, { ai: () => (reply.status ? Response.json({ error: { message: "no" } }, reply) : Response.json(reply)) });
+  await saveKey({ limit: 100 });
+  const ask = (who, run) => send("POST", "/estimate", who, { photo, run });
+  assert.deepEqual((await send("GET", "/usage", "boss_uid")).json, {});
+  await ask("friend_uid", "1");
+  await ask("friend_uid", "1"); // тот же вопрос: ответ из хранилища бесплатный
+  await ask("friend_uid", "2");
+  await ask("boss_uid", "1");
+  const day = new Date().toISOString().slice(0, 10);
+  const spent = async who => { const { count, cost } = (await send("GET", "/usage", "boss_uid")).json[who][day]; return [count, Math.round(cost * 1e4) / 1e4]; };
+  assert.deepEqual([await spent("friend_uid"), await spent("boss_uid")], [[2, 0.02], [1, 0.01]]);
+
+  reply = { ...good, usage: { cost: 0.005 }, choices: [{ finish_reason: "length", message: { content: "{" } }] }; // обрыв
+  assert.equal((await ask("friend_uid", "3")).json.error.code, "answer");
+  reply = { ...good, usage: { cost: 0.005 }, choices: [{ finish_reason: "stop", message: { content: "sorry" } }] }; // не тот формат
+  assert.equal((await ask("friend_uid", "4")).json.error.code, "answer");
+  reply = { status: 503 }; // не ответил — не взял денег
+  await ask("friend_uid", "5");
+  assert.deepEqual(await spent("friend_uid"), [4, 0.03]);
+  reply = { ...good, usage: undefined }; // цена неизвестна
+  await ask("friend_uid", "6");
+  assert.deepEqual(await spent("friend_uid"), [5, 0.03]);
+
+  store.map.set("spent:friend_uid:2026-01-31", { count: 7, cost: 0.5 }); // прошлые дни не пропадают
+  assert.deepEqual(Object.keys((await send("GET", "/usage", "boss_uid")).json.friend_uid).sort(), ["2026-01-31", day]);
+  assert.deepEqual((await send("GET", "/usage", "friend_uid")).json.error.code, "access");
 });
 
 test("junk is refused, and only the owner learns why the AI refused", async t => {

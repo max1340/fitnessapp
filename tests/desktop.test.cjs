@@ -105,10 +105,10 @@ async function review() {
     // Вход в панель управления есть только у владельца
     await page.locator('[data-v="settings"]').click();
     await page.locator("#sec-account").waitFor();
-    assert.equal(await page.getByText("Кому открыта «Еда»").count(),0);
+    assert.equal(await page.getByText("Люди, тренировки и расходы").count(),0);
     await page.evaluate(()=>sessionStorage.setItem("owner","1"));
     await page.reload();
-    await page.locator("#sec-account").getByText("Кому открыта «Еда»").waitFor();
+    await page.locator("#sec-account").getByText("Люди, тренировки и расходы").waitFor();
     if(process.env.DESKTOP_SHOTS) await page.locator("#sec-account").screenshot({path:path.join(process.env.DESKTOP_SHOTS,"owner-account.png")});
     await page.locator("#sec-account .btnGhost").filter({hasText:"Открыть"}).click();
     await page.waitForURL("**/admin.html");

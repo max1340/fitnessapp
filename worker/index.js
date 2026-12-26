@@ -59,7 +59,8 @@ async function calculate(body, who, vault, ctx) {
   if (started.answer) return started.answer; // телефон не дождался ответа и спрашивает снова: второй раз не платим
   if (started.over) throw new FoodAiError("daily");
   const work = estimate(SERVICES[config.service], { key: config.key, modelId: config.model, base64, hint, items, lang: body.lang === "en" ? "en" : "ru" })
-    .then(async answer => { await vault({ action: "finish", uid: who.uid, run, answer }); return answer; });
+    .then(async answer => { await vault({ action: "finish", uid: who.uid, run, answer }); return answer; },
+      async e => { if (e.cost) await vault({ action: "spend", uid: who.uid, cost: e.cost }); throw e; });
   ctx.waitUntil(work.catch(() => {})); // человек убрал телефон — расчёт всё равно доводим до конца
   return work;
 }
@@ -71,6 +72,10 @@ async function answer(request, env, ctx) {
   const route = `${request.method} ${new URL(request.url).pathname}`;
   try {
     if (route === "POST /estimate") return await calculate(await readBody(request), who, vault, ctx);
+    if (route === "GET /usage") {
+      if (!who.admin) throw new FoodAiError("access");
+      return await vault({ action: "usage" });
+    }
     if (route === "PUT /key" || route === "DELETE /key") {
       if (!who.admin) throw new FoodAiError("access");
       if (request.method === "PUT") await saveKey(await readBody(request), vault);
@@ -102,8 +107,9 @@ export default {
 };
 
 const DAY = 864e5;
+const today = () => new Date().toISOString().slice(0, 10);
 
-/** Хранилище: ключ, число расчётов за день и готовые ответы за последние сутки. Доступно только этому серверу. */
+/** Хранилище: ключ, число расчётов за день, расходы людей по дням и готовые ответы за последние сутки. Доступно только этому серверу. */
 export class Vault {
   constructor(ctx) { this.storage = ctx.storage; }
 
@@ -114,7 +120,12 @@ export class Vault {
       save: () => this.storage.put("config", message.config),
       clear: () => this.storage.delete("config"),
       begin: () => this.begin(message),
-      finish: () => this.storage.put(`answer:${message.uid}:${message.run}`, { at: Date.now(), answer: message.answer })
+      finish: async () => {
+        await this.storage.put(`answer:${message.uid}:${message.run}`, { at: Date.now(), answer: message.answer });
+        await this.spend({ uid: message.uid, cost: message.answer.cost });
+      },
+      spend: () => this.spend(message),
+      usage: () => this.usage()
     };
     return Response.json((await actions[message.action]()) ?? null);
   }
@@ -123,10 +134,26 @@ export class Vault {
     for (const [key, saved] of await this.storage.list({ prefix: "answer:" })) if (Date.now() - saved.at > DAY) await this.storage.delete(key);
     const done = await this.storage.get(`answer:${uid}:${run}`);
     if (done) return { answer: done.answer };
-    const day = new Date().toISOString().slice(0, 10), used = await this.storage.get("used:" + uid);
+    const day = today(), used = await this.storage.get("used:" + uid);
     const count = used?.day === day ? used.count : 0;
     if (count >= limit) return { over: true };
     await this.storage.put("used:" + uid, { day, count: count + 1 });
     return {};
+  }
+
+  /** cost — доллары или null, если сервис не назвал цену: такой расчёт считается, но в сумму не входит. */
+  async spend({ uid, cost }) {
+    const key = `spent:${uid}:${today()}`, saved = await this.storage.get(key);
+    await this.storage.put(key, { count: (saved?.count || 0) + 1, cost: (saved?.cost || 0) + (Number(cost) || 0) });
+  }
+
+  /** { uid: { "2026-12-26": { count, cost } } } — для владельца. */
+  async usage() {
+    const people = {};
+    for (const [key, day] of await this.storage.list({ prefix: "spent:" })) {
+      const [, uid, date] = key.split(":");
+      (people[uid] ??= {})[date] = day;
+    }
+    return people;
   }
 }

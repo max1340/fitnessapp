@@ -1,7 +1,7 @@
 // Слой доступа к Firebase Realtime Database с локальным офлайн-кэшем и очередью досинхронизации.
 // Все данные пользователя лежат строго в fitnessApp/users/{uid}/..., доступ ограничен правилами БД (database.rules.json).
 // Локальные ключи имеют префикс fitness:{uid}: — данные одного аккаунта никогда не попадают другому на том же устройстве.
-import { getDatabase, ref, set, remove, update, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { getDatabase, ref, set, remove, update, onValue, runTransaction, query, orderByChild, limitToLast } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { firebaseConfig, ROOT_COLLECTION } from "../firebase-config.js";
 import { app, auth } from "./auth.js";
 
@@ -199,8 +199,10 @@ export function watchSharedExercises(cb) {
   }, () => {});
 }
 
-/** Узлы вне ветки пользователя (доступ к общему ключу ИИ): без кэша и очереди. Запрет правил — просто нет ответа. */
-export const watchRoot = (path, cb) => onValue(ref(db, `${ROOT_COLLECTION}/${path}`), snap => cb(snap.val()), () => {});
+/** Узлы вне ветки пользователя (доступ к общему ключу ИИ, тренировки людей для владельца): без кэша и очереди. */
+export const watchRoot = (path, cb, onError = () => {}) => onValue(ref(db, `${ROOT_COLLECTION}/${path}`), snap => cb(snap.val()), onError);
+/** Последние n записей по полю field: ради одной строки не скачиваем всю историю. */
+export const watchLast = (path, field, n, cb) => onValue(query(ref(db, `${ROOT_COLLECTION}/${path}`), orderByChild(field), limitToLast(n)), snap => cb(snap.val()), () => {});
 export const updateRoot = updates => update(ref(db, ROOT_COLLECTION), updates);
 
 /** Подписка на коллекцию в Realtime Database с мгновенной отдачей локального кэша. */
