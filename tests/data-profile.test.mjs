@@ -238,6 +238,66 @@ test("finishing a workout in the evening reaches the day's copy", async () => {
   assert.equal(JSON.parse(rows[0].json).sessions.length, 2);
 });
 
+const meals = n => Array.from({ length: n }, (_, i) => ({ id: "food-" + i, t: 1000 + i, title: "Обед " + i, items: [{ name: "Рис", grams: 200, kcal: 260, p: 5, f: 1, c: 56 }] }));
+
+test("a copy with meals is not replaced by one that lost them, and deleting a few is fine", async () => {
+  const good = snapshot(ids(5), { food: meals(10) });
+  await backups.keepCopy("o5", "daily", snapshot(ids(5)), at(10, 7)); // копия прежней версии, без еды
+  await backups.keepCopy("o5", "daily", good, at(10, 8));
+  await backups.keepCopy("o5", "daily", snapshot(ids(5)), at(10, 9));
+  await backups.keepCopy("o5", "daily", snapshot(ids(5), { food: meals(4) }), at(10, 10));
+  assert.equal((await daily("o5"))[0].json, good);
+  const fewer = snapshot(ids(5), { food: meals(8) });
+  await backups.keepCopy("o5", "daily", fewer, at(10, 11));
+  assert.equal((await daily("o5"))[0].json, fewer);
+  // Одна запись за день, и её удалили: копия тренировок из-за этого не застывает.
+  await backups.keepCopy("o6", "daily", snapshot(ids(5), { food: meals(1) }), at(10, 8));
+  await backups.keepCopy("o6", "daily", snapshot(ids(6)), at(10, 9));
+  assert.equal((await daily("o6"))[0].json, snapshot(ids(6)));
+  // Человек только записывает еду.
+  await backups.keepCopy("o7", "daily", snapshot([], { food: meals(5) }), at(10, 8));
+  await backups.keepCopy("o7", "daily", snapshot([], { food: meals(6) }), at(10, 9));
+  assert.equal(JSON.parse((await daily("o7"))[0].json).food.length, 6);
+});
+
+test("meals and the daily goal are in the backup and come back without touching newer ones", async () => {
+  const goals = { id: "foodGoals", kcal: 2200, p: 120, f: 0, c: 0, aim: "lose", at: 5 }, META = "fitnessApp/users/tester1/meta/";
+  await reload("Old", null);
+  await backups.forgetCopies("tester1");
+  localStorage.setItem("fitness:tester1:cache:meta", JSON.stringify(Object.fromEntries([...meals(30), goals, { id: "init", catalogVersion: 99 }, { id: "food-broken" }].map(d => [d.id, d]))));
+  store.activateUserSession({ uid: "tester1", email: "a@test.invalid", displayName: "Old" });
+  assert.deepEqual(store.state.food, []);
+  await store.init();
+  await tick();
+  const json = store.exportData();
+  assert.deepEqual(JSON.parse(json).food, [...meals(30), goals], "nothing else from meta");
+  assert.equal(JSON.parse((await daily("tester1"))[0].json).food.length, 31, "the daily copy is made even without workouts");
+
+  // Новый телефон и пустой аккаунт: возвращается всё. Повторное восстановление ничего не добавляет.
+  onLine(true);
+  await reload("Old", null);
+  globalThis.remote = new Map();
+  assert.equal(await store.importData(json), 31);
+  assert.equal(remote.get(META + "food-7").title, "Обед 7");
+  assert.deepEqual(remote.get(META + "food-7").items, meals(8)[7].items);
+  assert.deepEqual(remote.get(META + "foodGoals"), goals);
+  assert.equal(store.state.food.length, 31);
+  assert.equal(await store.importData(json), 0);
+
+  // Цель, заданная позже на другом устройстве, важнее той, что в копии.
+  await reload("Old", null);
+  globalThis.remote = new Map([[META + "foodGoals", { id: "foodGoals", kcal: 1900 }]]);
+  assert.equal(await store.importData(json), 30);
+  assert.equal(remote.get(META + "foodGoals").kcal, 1900);
+
+  // Чужие документы под видом еды не проходят, и ничего не записывается.
+  const count = writes.length;
+  for (const food of [[{ id: "settings", t: 1 }], [{ id: "food-a/b", t: 1 }], [{ id: "food-1" }], [meals(1)[0], meals(1)[0]], [null], "еда"])
+    await assert.rejects(store.importData(JSON.stringify({ app: "fitness-tracker", food })), JSON.stringify(food));
+  assert.equal(writes.length, count);
+  delete globalThis.remote;
+});
+
 test("settings show the real version and no unverified freshness claim", () => {
   assert.equal(store.APP_VERSION, "1.2.1");
   clearSheets();

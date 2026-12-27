@@ -140,6 +140,9 @@ button.fd-row:focus-visible { outline: 2px solid var(--fg); outline-offset: -3px
 .fd-more summary::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
 .fd-more[open] summary::after { transform: translateY(2px) rotate(-135deg); }
 
+.fd-aims .fd-seg { margin: 0; }
+.fd-aims .fd-seg button { min-height: 46px; }
+
 /* ---------- Итоги недели ---------- */
 .fd-week-chart { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
 .fd-week-day { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 176px; padding: 0; border: 0; border-radius: var(--r-control); background: none; color: var(--mut); cursor: pointer; }

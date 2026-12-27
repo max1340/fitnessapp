@@ -1,6 +1,7 @@
 import { keepCopy, forgetCopies } from "./backups.js";
 import { forgetPhotos } from "./foodPhotos.js";
 import { convertWeight, fromKg, formatNum } from "./metrics.js";
+import { GOALS_ID, NUTRIENTS, readMeal } from "./food.js";
 ﻿// Хранилище состояния в памяти поверх Firebase Realtime Database + локального офлайн-кэша.
 // Аккаунт = пользователь Firebase Auth; все данные и локальные ключи привязаны к uid.
 import {
@@ -87,6 +88,7 @@ export const state = {
   sharedExercises: [],
   exercises: [], programs: [], sessions: [],
   bodyweightLog: [],
+  food: [], // записи и цель страницы «Еда» — только для резервных копий
   loaded: { exercises: false, programs: false, sessions: false, meta: false },
   settings: { ...DEFAULT_SETTINGS, ...readDevicePrefs() },
   sync: { fromCache: false, pending: false, error: null }
@@ -187,6 +189,7 @@ export function activateUserSession(user) {
   state.exercises = [];
   state.programs = [];
   state.sessions = [];
+  state.food = [];
   state.sharedExercises = [];
   state.loaded = { exercises: false, programs: false, sessions: false, meta: false };
   state.settings = loadLocalSettings(user.uid);
@@ -208,6 +211,7 @@ export function clearSession() {
   state.exercises = [];
   state.programs = [];
   state.sessions = [];
+  state.food = [];
   state.sharedExercises = [];
   state.bodyweightLog = [];
   state.loaded = { exercises: false, programs: false, sessions: false, meta: false };
@@ -271,7 +275,7 @@ function mergeSharedExercisesIntoState(sharedDocs) {
 
 /** Запуск подписок для текущего авторизованного профиля. */
 function dailyBackup(owner) {
-  if (owner !== getSpaceUser() || !owner || !state.sessions.length) return;
+  if (owner !== getSpaceUser() || !owner || !(state.sessions.length || state.food.length)) return;
   keepCopy(owner, "daily", exportData()).catch(() => {
     if (getSpaceUser() === owner) window.dispatchEvent(new CustomEvent("fitness-backup-error"));
   });
@@ -350,6 +354,7 @@ export function init(onProgress) {
             const name = String(profile.displayName || "").trim();
             if (name && state.user) state.user.displayName = name;
           }
+          state.food = docs.filter(readFood);
           const bw = docs.find(d => d.id === "bodyweight");
           if (bw) {
             state.bodyweightLog = toArray(bw.items).filter(x => x && x.weight > 0).sort((a, b) => a.t - b.t);
@@ -663,12 +668,16 @@ export function seedGenericFullbodyProgram() {
 }
 
 /* ---------- Экспорт / импорт ---------- */
+/** Документ «Еды» в проверенном виде: приём пищи или цель на день; null — документ не оттуда. */
+const readFood = doc => (doc?.id === GOALS_ID
+  ? { id: GOALS_ID, ...Object.fromEntries(NUTRIENTS.map(k => [k, Number(doc[k]) || 0])), aim: String(doc.aim || ""), at: Number(doc.at) || 0 } : readMeal(doc));
+
 export function exportData() {
   return JSON.stringify({
     app: "fitness-tracker", version: 1, exportedAt: new Date().toISOString(),
     profile: state.user?.displayName || null,
     settings: state.settings, bodyweightLog: state.bodyweightLog,
-    exercises: state.exercises, programs: state.programs, sessions: state.sessions
+    exercises: state.exercises, programs: state.programs, sessions: state.sessions, food: state.food
   }, null, 2);
 }
 
@@ -736,14 +745,13 @@ export function readBackup(json) {
   const invalid = () => { throw new Error(t("settings.importInvalid")); };
   if (!data || (!legacy && data.app !== "fitness-tracker") || (data.version != null && data.version !== 1)) invalid();
   const items = [];
+  const goodId = (raw, seen) => raw && typeof raw.id === "string" && raw.id && raw.id.length <= 128 && !/[.$#\[\]\/\x00-\x1f\x7f]/.test(raw.id) && !seen.has(raw.id) && seen.add(raw.id);
   for (const name of collections) {
     const seen = new Set();
     if (data[name] == null) continue;
     if (typeof data[name] !== "object") invalid();
     for (const raw of toArray(data[name])) {
-      if (!raw || typeof raw.id !== "string" || !raw.id || raw.id.length > 128 ||
-          /[.$#\[\]\/\x00-\x1f\x7f]/.test(raw.id) || seen.has(raw.id)) invalid();
-      seen.add(raw.id);
+      if (!goodId(raw, seen)) invalid();
       if (name === "sessions") {
         if (!["done","active"].includes(raw.status) || !Number.isFinite(raw.startedAt) ||
             (raw.entries != null && typeof raw.entries !== "object")) invalid();
@@ -759,6 +767,13 @@ export function readBackup(json) {
       items.push([name, normalizeDoc(name, raw)]);
     }
   }
+  if (data.food != null && typeof data.food !== "object") invalid();
+  const seen = new Set();
+  for (const raw of toArray(data.food)) {
+    const doc = readFood(raw);
+    if (!doc || !goodId(doc, seen)) invalid();
+    items.push(["food", doc]);
+  }
   if (!items.length && !data.settings && !data.bodyweightLog) invalid();
   return { items, data };
 }
@@ -769,14 +784,17 @@ export async function importData(json, owner = getSpaceUser()) {
   if (navigator.onLine === false) throw new Error(t("app.offline"));
   await keepCopy(owner, "before", exportData());
   let count = 0;
-  for (const [name, obj] of items) {
+  const add = async ([name, obj]) => {
     if (owner !== getSpaceUser()) throw new Error("Account changed");
-    if (state[name].some(x => x.id === obj.id) || (obj.status === "active" && activeSession())) continue;
-    if (await guardedWrite(owner, name, obj.id, obj, current => current == null)) {
+    if (state[name].some(x => x.id === obj.id) || (obj.status === "active" && activeSession())) return;
+    if (await guardedWrite(owner, name === "food" ? "meta" : name, obj.id, obj, current => current == null)) {
       if (!state[name].some(x => x.id === obj.id)) state[name].push(obj);
       count++;
     }
-  }
+  };
+  const food = items.filter(([name]) => name === "food");
+  for (const item of items) if (item[0] !== "food") await add(item);
+  for (let i = 0; i < food.length; i += 25) await Promise.all(food.slice(i, i + 25).map(add)); // записей еды много: по одной вышло бы долго
   if (owner !== getSpaceUser()) throw new Error("Account changed");
   if (Array.isArray(data.bodyweightLog) && data.bodyweightLog.length) {
     const valid = data.bodyweightLog.filter(x => Number.isFinite(x?.weight) && x.weight > 0 && Number.isFinite(x.t));

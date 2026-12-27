@@ -50,7 +50,7 @@ function parseBackup(json) {
       done: s.status === "done",
       sets: list(s.entries).reduce((n, e) => n + list(e?.sets).filter(x => x?.done).length, 0)
     }]));
-    return { sessions, sizes: ["exercises", "programs", "bodyweightLog"].map(k => list(data[k]).length) };
+    return { sessions, food: list(data.food).length, sizes: ["exercises", "programs", "bodyweightLog"].map(k => list(data[k]).length) };
   } catch { return null; }
 }
 
@@ -60,7 +60,7 @@ function parseBackup(json) {
  */
 function canReplace(oldJson, newJson) {
   const next = parseBackup(newJson);
-  if (!next?.sessions.size) return false;
+  if (!next?.sessions.size && !next?.food) return false;
   const prev = parseBackup(oldJson);
   if (!prev) return true;
   let done = 0, missing = 0, sets = 0, keptSets = 0;
@@ -74,7 +74,7 @@ function canReplace(oldJson, newJson) {
   }
   // Удаление отдельной тренировки — обычное действие; потеря большей части — нет.
   const allowed = done < 4 ? 0 : Math.max(1, Math.floor(done * 0.1));
-  return missing <= allowed && keptSets >= sets * 0.9 &&
+  return missing <= allowed && keptSets >= sets * 0.9 && (prev.food < 4 || next.food >= prev.food / 2) &&
     prev.sizes.every((size, i) => next.sizes[i] >= size / 2);
 }
 

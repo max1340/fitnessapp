@@ -876,6 +876,131 @@ async function week(browser) {
   assert.deepEqual(week.errors, []);
 }
 
+/** Подсказка цели по весу и еде, запись веса прямо на странице. */
+async function plan(browser) {
+  const DAY = 864e5, noon = new Date().setHours(12, 0, 0, 0), meta = root + `users/${me}/meta/`;
+  const days = Array.from({ length: 24 }, (_, i) => 24 - i);
+  const start = { ...Object.fromEntries(days.map(ago => [meta + "food-d" + ago, { id: "food-d" + ago, t: noon - ago * DAY, title: "За день", items: [{ name: "x", kcal: 2200 + (ago % 3 - 1) * 60 }] }])),
+    [meta + "bodyweight"]: { id: "bodyweight", items: days.map(ago => ({ t: noon - ago * DAY - 4 * 36e5, weight: Math.round((80 - (24 - ago) * 0.052 + [0.2, -0.3, 0.1][ago % 3]) * 10) / 10 })) },
+    [meta + "settings"]: { id: "settings", lang: "ru", defaultUnit: "kg", restSec: 95, bodyweightKg: 78.9 } };
+  const { page, errors, button, rowOf, settings, other, closeSheet, sheetsClosed, shot, noOverflow } = await open(browser, "plan", { remote: start });
+  const saved = id => page.evaluate(p => remoteRead(p), meta + id), offer = page.locator("#view button.fd-row").filter({ hasText: "Цель по вашим записям" });
+  const kcal = page.getByLabel("Калории"), note = page.locator(".fd-aims .fd-note"), text = async () => (await note.textContent()).replace(/\s/g, " ");
+  await button("Подобрать цель").waitFor(); // цели нет: одной кнопки достаточно
+  assert.equal(await offer.count(), 0);
+  await shot("1-no-goal");
+  await page.evaluate(p => remoteWrite(p, { id: "foodGoals", kcal: 2000, p: 130 }), meta + "foodGoals"); // цель вписана руками ещё в прежней версии
+  await page.reload();
+  await offer.waitFor();
+  await shot("1-offer");
+  await noOverflow("offer");
+  await button("Предыдущий день").tap();
+  assert.equal(await offer.count(), 0, "only on today's screen");
+  await button("Следующий день").tap();
+
+  // Ни одна цель не выбрана за человека. Нажатие вписывает число, прогноз идёт и за числом, вписанным руками.
+  await offer.tap();
+  assert.match(await text(), /^Вы тратите около 2[56]\d0 ккал в день\. С такой целью вес будет снижаться примерно на 0,[56] кг в неделю\.$/);
+  assert.equal(await kcal.inputValue(), "2000");
+  const use = Number((await text()).match(/\d+/)[0]), pressed = () => page.locator('.fd-seg [aria-pressed="true"]').allTextContents();
+  assert.deepEqual(await pressed(), []);
+  await button("Держать").tap();
+  assert.equal(await kcal.inputValue(), String(use));
+  assert.match(await text(), /вес будет держаться/);
+  await button("Набирать").tap();
+  assert.match(await text(), /расти примерно на 0,2 кг в неделю/);
+  await button("Снижать").tap();
+  const lose = Number(await kcal.inputValue());
+  assert.ok(lose < use - 350 && lose >= use * 0.8 - 25, String(lose));
+  assert.match(await text(), /снижаться примерно на 0,4 кг в неделю/);
+  assert.deepEqual(await pressed(), ["Снижать"]);
+  await shot("2-goal");
+  for (const width of [320, 1280]) { await page.setViewportSize({ width, height: 700 }); await noOverflow("goal " + width); await shot("2-goal-" + width); }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await kcal.fill(String(use - 220));
+  assert.match(await text(), /снижаться примерно на 0,2 кг в неделю/);
+  assert.deepEqual(await pressed(), [], "a number typed by hand is nobody's advice");
+  await kcal.fill("900");
+  assert.match(await text(), /в день\.$/, "no forecast for a dangerous goal");
+  await button("Снижать").tap();
+  await button("Сохранить").tap();
+  await page.getByText(`из ${lose} ккал`).waitFor();
+  await sheetsClosed();
+  assert.equal(await offer.count(), 0);
+  const goals = await saved("foodGoals");
+  assert.deepEqual([goals.kcal, goals.p, goals.aim, Date.now() - goals.at < 60000], [lose, 130, "lose", true]);
+  await settings("Цель на день");
+  assert.deepEqual([await pressed(), await kcal.inputValue()], [["Снижать"], String(lose)]);
+  await closeSheet();
+  await sheetsClosed();
+
+  // Прошло три недели, расход изменился: новая цель вписана сразу, но сохраняет её человек.
+  const later = kcalNow => page.evaluate(([p, v, at]) => { remoteWrite(p, { ...remoteRead(p), kcal: v, at }); localStorage.setItem("fitness:tester1:food:planSeen", String(at)); }, [meta + "foodGoals", kcalNow, Date.now() - 21 * DAY]);
+  await later(lose + 150);
+  await page.reload();
+  const update = page.locator("#view button.fd-row").filter({ hasText: "Уточнить цель" });
+  await update.getByText(`${lose} ккал`).waitFor();
+  await shot("3-update");
+  await update.tap();
+  assert.equal(await kcal.inputValue(), String(lose));
+  await closeSheet();
+  await sheetsClosed();
+  assert.equal((await saved("foodGoals")).kcal, lose + 150, "nothing changes without «Сохранить»");
+  assert.equal(await update.count(), 0, "not offered again for two weeks");
+
+  // Вес: прежние записи и чужие настройки целы.
+  const before = Object.values((await saved("bodyweight")).items);
+  await button("Другие способы").tap();
+  await rowOf("Записать вес").getByText("кг").waitFor();
+  await shot("4-add");
+  await rowOf("Записать вес").tap();
+  const weight = page.getByLabel("Вес тела");
+  assert.equal(await weight.evaluate(el => el === document.activeElement), true, "ready to type");
+  await weight.fill("7");
+  await button("Сохранить").tap();
+  await page.getByText("Введите вес от 20 до 300 кг").waitFor();
+  await weight.fill("78,4");
+  await shot("4-weight");
+  await noOverflow("weight");
+  await button("Сохранить").tap();
+  await page.getByText("Вес тела записан: 78,4 кг").waitFor();
+  await sheetsClosed();
+  const after = Object.values((await saved("bodyweight")).items), own = await saved("settings");
+  assert.deepEqual(after.slice(0, -1), before);
+  assert.deepEqual([after.length, after.at(-1).weight], [before.length + 1, 78.4]);
+  assert.deepEqual([own.restSec, own.bodyweightKg], [95, 78.4]);
+  await other("Записать вес"); // второе взвешивание за день заменяет первое
+  await weight.fill("78,2");
+  await button("Сохранить").tap();
+  await sheetsClosed();
+  assert.deepEqual(Object.values((await saved("bodyweight")).items).slice(-2).map(w => w.weight), [before.at(-1).weight, 78.2]);
+  await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+  await settings("Цель на день");
+  await shot("5-light");
+  await closeSheet();
+  await sheetsClosed();
+
+  // База молчит, копии на устройстве нет: журнал веса не затираем.
+  await page.evaluate(() => { sessionStorage.silent = "1"; localStorage.removeItem("fitness:tester1:cache:meta"); });
+  await page.reload();
+  await other("Записать вес");
+  await page.getByText("Вес ещё загружается").waitFor();
+  await sheetsClosed();
+  await page.evaluate(() => { delete sessionStorage.silent; });
+
+  // Записей мало: цель вписывают руками, а страница говорит, чего не хватает.
+  await page.evaluate(p => { const w = remoteRead(p); remoteWrite(p, { ...w, items: Object.values(w.items).slice(-2) }); remoteWrite(p.replace("bodyweight", "foodGoals"), null); }, meta + "bodyweight");
+  await page.reload();
+  await button("Задать цель").tap();
+  await page.getByText("взвешивайтесь хотя бы два раза в неделю").waitFor();
+  assert.equal(await page.locator(".fd-aims").count(), 0);
+  await shot("6-early");
+  await kcal.fill("2100");
+  await button("Сохранить").tap();
+  await page.getByText("из 2100 ккал").waitFor();
+  assert.deepEqual(errors, []);
+}
+
 /** Один сервис на своей странице: свой ключ, свой запрос, своя цена, понятные ошибки. */
 async function connection(browser, name) {
   const { page, ai, errors, photo, button, items, field, settings, other, more, total, status, gallery, key, service, model, closeSheet, sheetsClosed, stored, shot } = await open(browser, name);
@@ -1037,9 +1162,9 @@ async function connection(browser, name) {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
     // node tests/food.browser.cjs diary — только один сценарий
-    const only = process.argv[2], scenarios = { diary, guest, owner, week, ...Object.fromEntries(Object.keys(KEYS).map(name => [name, b => connection(b, name)])) };
+    const only = process.argv[2], scenarios = { diary, guest, owner, week, plan, ...Object.fromEntries(Object.keys(KEYS).map(name => [name, b => connection(b, name)])) };
     const parts = await Promise.allSettled(Object.entries(scenarios).filter(([name]) => !only || name === only).map(([, run]) => run(browser)));
     for (const p of parts) if (p.status === "rejected") { console.error(p.reason); process.exitCode = 1; }
-    if (!process.exitCode) console.log("Chrome: food diary, photo, text, background counting, shared key, week, shortcuts, OpenRouter, Google and Claude passed");
+    if (!process.exitCode) console.log("Chrome: food diary, photo, text, background counting, shared key, week, goal advice, body weight, shortcuts, OpenRouter, Google and Claude passed");
   } finally { await browser.close(); }
 })();

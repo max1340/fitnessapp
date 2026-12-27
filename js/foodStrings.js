@@ -9,7 +9,7 @@ const RU = {
 
   today: "Сегодня", yesterday: "Вчера", prevDay: "Предыдущий день", nextDay: "Следующий день",
   kcal: "ккал", g: "г", calories: "Калории", protein: "Белки", fat: "Жиры", carbs: "Углеводы",
-  ofGoal: n => `из ${n} ккал`, setGoal: "Задать цель", settings: "Настройки", notSet: "Не задано",
+  ofGoal: n => `из ${n} ккал`, setGoal: "Задать цель", pickGoal: "Подобрать цель", settings: "Настройки", notSet: "Не задано",
 
   connectTitle: "Подключите ИИ", connectText: "Нужен ключ OpenRouter, Google или Claude. Вписывать еду вручную можно и без него.",
   connectAdmin: "Общий ключ заработает у вас и у всех, кому вы откроете «Еду».",
@@ -22,7 +22,7 @@ const RU = {
   frequent: "Частые блюда", repeatLabel: (title, kcal) => `Записать ещё раз: ${title}, ${kcal} ккал`, repeated: (title, kcal) => `Записано: ${title}, ${kcal} ккал`,
   jobRunning: "Считаю…", jobNoKey: "Нужен ключ", jobWaits: "Посчитаю, когда появится связь", jobFailed: "Не получилось посчитать", jobNotFood: "Не видно еды",
   background: "Посчитаю и запишу сам", counted: (title, kcal) => `Записано: ${title}, ${kcal} ккал`,
-  takePhoto: "Снять еду", otherWays: "Другие способы", addTitle: "Добавить еду", gallery: "Выбрать фото", describe: "Описать словами", manualLong: "Вписать вручную",
+  takePhoto: "Снять еду", otherWays: "Другие способы", addTitle: "Добавить", gallery: "Выбрать фото", describe: "Описать словами", manualLong: "Вписать вручную",
   pickerTitle: "Фото не открылось",
   pickerApp: "Эта версия приложения не умеет открывать камеру и галерею. Установите новую версию приложения или откройте эту страницу в Chrome.",
   pickerBrowser: "Браузер не открыл камеру или галерею. Проверьте в настройках телефона, что ему разрешён доступ к камере, и попробуйте ещё раз.",
@@ -43,6 +43,11 @@ const RU = {
   discard: "Закрыть без сохранения?", discardOk: "Закрыть", retry: "Повторить",
 
   goalTitle: "Цель на день", goalHint: "Можно заполнить только калории.", goalWait: "Цели ещё загружаются. Попробуйте, когда появится сеть.",
+  aimTitle: "Что делать с весом?", aims: { lose: "Снижать", keep: "Держать", gain: "Набирать" }, planUse: kcal => `Вы тратите около ${kcal} ккал в день.`,
+  planKeep: "С такой целью вес будет держаться.", planLose: w => `С такой целью вес будет снижаться примерно на ${w} в неделю.`, planGain: w => `С такой целью вес будет расти примерно на ${w} в неделю.`,
+  planNeedTime: "Через две-три недели записей подскажу их сам.", planNeedWeight: "Через две-три недели записей подскажу их сам. Для этого взвешивайтесь хотя бы два раза в неделю: вес записывается через «+».",
+  planFirst: "Цель по вашим записям", planFirstSub: "Сколько калорий вам нужно на самом деле", planUpdate: "Уточнить цель", planUpdateSub: "По последним записям",
+  logWeight: "Записать вес", weightToday: "Вес сегодня", weightWait: "Вес ещё загружается. Попробуйте, когда появится сеть.",
   weekTitle: "Итоги недели", prevWeek: "Предыдущая неделя", nextWeek: "Следующая неделя", weekKcal: "Калории по дням", goalLine: n => `цель ${n}`, noRecords: "нет записей",
   meanKcal: "Калории в среднем", meanProtein: "Белки в среднем", goalNote: v => `цель ${v}`, weightLabel: "Вес тела", weightSame: "без изменений", weightChange: v => `${v} за неделю`,
   workouts: "Тренировки", minutes: n => (n < 60 ? `${n} мин` : `${Math.floor(n / 60)} ч${n % 60 ? ` ${n % 60} мин` : ""}`), weekNote: "Средние считаются по дням с записями, кроме сегодняшнего.",
@@ -113,7 +118,7 @@ const EN = {
 
   today: "Today", yesterday: "Yesterday", prevDay: "Previous day", nextDay: "Next day",
   kcal: "kcal", g: "g", calories: "Calories", protein: "Protein", fat: "Fat", carbs: "Carbs",
-  ofGoal: n => `of ${n} kcal`, setGoal: "Set a goal", settings: "Settings", notSet: "Not set",
+  ofGoal: n => `of ${n} kcal`, setGoal: "Set a goal", pickGoal: "Work out a goal", settings: "Settings", notSet: "Not set",
 
   connectTitle: "Connect the AI", connectText: "You need an OpenRouter, Google or Claude key. You can add food by hand without one.",
   connectAdmin: "The shared key will work for you and for everyone you let in.",
@@ -126,7 +131,7 @@ const EN = {
   frequent: "Frequent dishes", repeatLabel: (title, kcal) => `Log again: ${title}, ${kcal} kcal`, repeated: (title, kcal) => `Logged: ${title}, ${kcal} kcal`,
   jobRunning: "Counting…", jobNoKey: "Needs a key", jobWaits: "Will be counted once you are online", jobFailed: "Could not be counted", jobNotFood: "No food visible",
   background: "It will be counted and logged for you", counted: (title, kcal) => `Logged: ${title}, ${kcal} kcal`,
-  takePhoto: "Take a photo", otherWays: "Other ways", addTitle: "Add food", gallery: "Choose a photo", describe: "Describe in words", manualLong: "Add by hand",
+  takePhoto: "Take a photo", otherWays: "Other ways", addTitle: "Add", gallery: "Choose a photo", describe: "Describe in words", manualLong: "Add by hand",
   pickerTitle: "The photo did not open",
   pickerApp: "This version of the app cannot open the camera or the gallery. Install the new version of the app, or open this page in Chrome.",
   pickerBrowser: "The browser did not open the camera or the gallery. Check in the phone settings that it may use the camera, then try again.",
@@ -147,6 +152,11 @@ const EN = {
   discard: "Close without saving?", discardOk: "Close", retry: "Try again",
 
   goalTitle: "Daily goal", goalHint: "Calories alone are enough.", goalWait: "Your goals are still loading. Try again once you are online.",
+  aimTitle: "What about your weight?", aims: { lose: "Lose", keep: "Keep", gain: "Gain" }, planUse: kcal => `You use about ${kcal} kcal a day.`,
+  planKeep: "With this goal your weight will hold.", planLose: w => `With this goal you will lose about ${w} a week.`, planGain: w => `With this goal you will gain about ${w} a week.`,
+  planNeedTime: "After two or three weeks of entries I will suggest them for you.", planNeedWeight: "After two or three weeks of entries I will suggest them for you. For that, weigh yourself at least twice a week: use “+” to log your weight.",
+  planFirst: "A goal from your entries", planFirstSub: "How many calories you really need", planUpdate: "Adjust the goal", planUpdateSub: "Based on your latest entries",
+  logWeight: "Log weight", weightToday: "Weight today", weightWait: "Your weight is still loading. Try again once you are online.",
   weekTitle: "Week summary", prevWeek: "Previous week", nextWeek: "Next week", weekKcal: "Calories by day", goalLine: n => `goal ${n}`, noRecords: "nothing logged",
   meanKcal: "Average calories", meanProtein: "Average protein", goalNote: v => `goal ${v}`, weightLabel: "Body weight", weightSame: "no change", weightChange: v => `${v} this week`,
   workouts: "Workouts", minutes: n => (n < 60 ? `${n} min` : `${Math.floor(n / 60)} h${n % 60 ? ` ${n % 60} min` : ""}`), weekNote: "Averages cover the days with entries, except today.",
