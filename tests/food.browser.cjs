@@ -296,8 +296,9 @@ async function diary(browser) {
   await meals.first().locator("img").waitFor();
   assert.equal(await dayKcal.textContent(), "475");
 
-  // Цель на день.
+  // Цель: калории можно вписать и руками, без вопросов о себе.
   await button("Задать цель").tap();
+  await page.getByText("Вписать вручную").tap();
   await page.getByLabel("Калории").fill("2000");
   await page.getByLabel("Белки").fill("120");
   await shot("3-goal");
@@ -305,7 +306,7 @@ async function diary(browser) {
   await page.getByText("из 2000 ккал").waitFor();
   await sheetsClosed();
   await button("Настройки").tap();
-  await rowOf("Цель на день").getByText("2000 ккал").waitFor();
+  await rowOf("Цель").getByText("2000 ккал", { exact: true }).waitFor();
   assert.ok(await page.evaluate(() => getComputedStyle(document.querySelector(".sheet")).backgroundColor === getComputedStyle(document.body).backgroundColor), "no strip under a short sheet");
   await shot("3-menu");
   await closeSheet();
@@ -497,7 +498,7 @@ async function diary(browser) {
   await page.evaluate(() => { sessionStorage.silent = "1"; localStorage.removeItem("fitness:tester1:cache:meta"); });
   await page.reload();
   await button("Задать цель").tap();
-  await page.getByText("Цели ещё загружаются").waitFor();
+  await page.getByText("Цель ещё загружается").waitFor();
   await page.evaluate(() => { delete sessionStorage.silent; });
   await page.reload();
   await page.getByText("из 2000 ккал").waitFor();
@@ -885,8 +886,9 @@ async function plan(browser) {
     [meta + "settings"]: { id: "settings", lang: "ru", defaultUnit: "kg", restSec: 95, bodyweightKg: 78.9 } };
   const { page, errors, button, rowOf, settings, other, closeSheet, sheetsClosed, shot, noOverflow } = await open(browser, "plan", { remote: start });
   const saved = id => page.evaluate(p => remoteRead(p), meta + id), offer = page.locator("#view button.fd-row").filter({ hasText: "Цель по вашим записям" });
-  const kcal = page.getByLabel("Калории"), note = page.locator(".fd-aims .fd-note"), text = async () => (await note.textContent()).replace(/\s/g, " ");
-  await button("Подобрать цель").waitFor(); // цели нет: одной кнопки достаточно
+  const kcal = page.getByLabel("Калории"), text = async () => (await page.locator(".fd-plan").innerText()).replace(/\s+/g, " ").trim(), byHand = () => page.getByText("Вписать вручную").tap();
+  const pressed = () => page.locator('.fd-aims [aria-pressed="true"]').allTextContents();
+  await button("Задать цель").waitFor(); // цели нет: одной кнопки достаточно
   assert.equal(await offer.count(), 0);
   await shot("1-no-goal");
   await page.evaluate(p => remoteWrite(p, { id: "foodGoals", kcal: 2000, p: 130 }), meta + "foodGoals"); // цель вписана руками ещё в прежней версии
@@ -898,39 +900,44 @@ async function plan(browser) {
   assert.equal(await offer.count(), 0, "only on today's screen");
   await button("Следующий день").tap();
 
-  // Ни одна цель не выбрана за человека. Нажатие вписывает число, прогноз идёт и за числом, вписанным руками.
+  // Число меняется от нажатия на цель, прогноз и выбранная цель идут и за числом, вписанным руками. О себе уже не спрашиваем.
   await offer.tap();
-  assert.match(await text(), /^Вы тратите около 2[56]\d0 ккал в день\. С такой целью вес будет снижаться примерно на 0,[56] кг в неделю\.$/);
-  assert.equal(await kcal.inputValue(), "2000");
-  const use = Number((await text()).match(/\d+/)[0]), pressed = () => page.locator('.fd-seg [aria-pressed="true"]').allTextContents();
-  assert.deepEqual(await pressed(), []);
-  await button("Держать").tap();
-  assert.equal(await kcal.inputValue(), String(use));
-  assert.match(await text(), /вес будет держаться/);
-  await button("Набирать").tap();
+  assert.match(await text(), /^2000 ккал в день Вес будет снижаться примерно на 0,[56] кг в неделю\. Вы тратите около 2[56]\d0 ккал в день\.$/);
+  const use = Number((await text()).match(/около (\d+)/)[1]);
+  assert.deepEqual(await pressed(), ["Похудеть"]);
+  assert.equal(await page.getByText("О вас").count(), 0);
+  await button("Держать вес").tap();
+  assert.match(await text(), new RegExp(`^${use} ккал в день Вес будет держаться`));
+  await button("Набрать").tap();
   assert.match(await text(), /расти примерно на 0,2 кг в неделю/);
-  await button("Снижать").tap();
+  await button("Похудеть").tap();
+  await byHand();
   const lose = Number(await kcal.inputValue());
   assert.ok(lose < use - 350 && lose >= use * 0.8 - 25, String(lose));
   assert.match(await text(), /снижаться примерно на 0,4 кг в неделю/);
-  assert.deepEqual(await pressed(), ["Снижать"]);
+  assert.deepEqual(await pressed(), ["Похудеть"]);
+  await byHand();
   await shot("2-goal");
   for (const width of [320, 1280]) { await page.setViewportSize({ width, height: 700 }); await noOverflow("goal " + width); await shot("2-goal-" + width); }
   await page.setViewportSize({ width: 390, height: 844 });
-  await kcal.fill(String(use - 220));
-  assert.match(await text(), /снижаться примерно на 0,2 кг в неделю/);
-  assert.deepEqual(await pressed(), [], "a number typed by hand is nobody's advice");
+  await byHand();
+  await kcal.fill(String(use + 220));
+  assert.match(await text(), /расти примерно на 0,2 кг в неделю/);
+  assert.deepEqual(await pressed(), ["Набрать"]);
   await kcal.fill("900");
-  assert.match(await text(), /в день\.$/, "no forecast for a dangerous goal");
-  await button("Снижать").tap();
+  assert.match(await text(), /^900 ккал в день Вы тратите/, "no forecast for a dangerous goal");
+  await button("Похудеть").tap();
   await button("Сохранить").tap();
   await page.getByText(`из ${lose} ккал`).waitFor();
   await sheetsClosed();
   assert.equal(await offer.count(), 0);
   const goals = await saved("foodGoals");
   assert.deepEqual([goals.kcal, goals.p, goals.aim, Date.now() - goals.at < 60000], [lose, 130, "lose", true]);
-  await settings("Цель на день");
-  assert.deepEqual([await pressed(), await kcal.inputValue()], [["Снижать"], String(lose)]);
+  await button("Настройки").tap();
+  await rowOf("Цель").getByText(`Похудеть · ${lose} ккал`).waitFor();
+  await shot("2-menu");
+  await rowOf("Цель").tap();
+  assert.deepEqual([await pressed(), await kcal.inputValue()], [["Похудеть"], String(lose)]);
   await closeSheet();
   await sheetsClosed();
 
@@ -975,7 +982,7 @@ async function plan(browser) {
   await sheetsClosed();
   assert.deepEqual(Object.values((await saved("bodyweight")).items).slice(-2).map(w => w.weight), [before.at(-1).weight, 78.2]);
   await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
-  await settings("Цель на день");
+  await settings("Цель");
   await shot("5-light");
   await closeSheet();
   await sheetsClosed();
@@ -988,16 +995,70 @@ async function plan(browser) {
   await sheetsClosed();
   await page.evaluate(() => { delete sessionStorage.silent; });
 
-  // Записей мало: цель вписывают руками, а страница говорит, чего не хватает.
+  // Записей мало: цель всё равно выбирают сразу, спросив рост, возраст и пол. Вес уже записан.
   await page.evaluate(p => { const w = remoteRead(p); remoteWrite(p, { ...w, items: Object.values(w.items).slice(-2) }); remoteWrite(p.replace("bodyweight", "foodGoals"), null); }, meta + "bodyweight");
   await page.reload();
   await button("Задать цель").tap();
-  await page.getByText("взвешивайтесь хотя бы два раза в неделю").waitFor();
-  assert.equal(await page.locator(".fd-aims").count(), 0);
-  await shot("6-early");
-  await kcal.fill("2100");
+  assert.equal(await text(), "Выберите цель, и я посчитаю, сколько калорий съедать в день.");
+  assert.deepEqual(await pressed(), [], "nothing is chosen for the person");
+  assert.equal(await page.getByLabel("Вес тела").count(), 0);
+  await shot("6-start");
+  await noOverflow("goal start");
+  await button("Похудеть").tap();
+  assert.equal(await text(), "Заполните строки ниже, и я посчитаю калории.");
+  await button("Сохранить").tap(); // сохранять ещё нечего: ставим курсор туда, где пусто
+  const height = page.getByLabel("Рост"), age = page.getByLabel("Возраст");
+  assert.equal(await height.evaluate(el => el === document.activeElement), true);
+  assert.equal(await page.locator(".fd-plan.fd-error").count(), 1);
+  assert.equal(await saved("foodGoals"), null);
+  await height.fill("178");
+  assert.equal(await page.locator(".fd-plan.fd-error").count(), 0);
+  await age.fill("16");
+  assert.match(await text(), /только взрослым/);
+  await age.fill("31");
+  await page.getByText("год", { exact: true }).waitFor();
+  await button("Мужской").tap();
+  assert.match(await text(), /^2\d\d0 ккал в день Вес будет снижаться примерно на 0,4 кг в неделю\. Вы тратите примерно 2\d\d0 ккал в день\. Записывайте/);
+  await shot("7-rough");
+  for (const width of [320, 1280]) { await page.setViewportSize({ width, height: 700 }); await noOverflow("rough goal " + width); await shot("7-rough-" + width); }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await height.fill("210"); // при таком росте 78 кг уже мало
+  assert.match(await text(), /ниже нормы/);
+  await height.fill("178");
+  const rough = Number((await text()).match(/\d+/)[0]);
   await button("Сохранить").tap();
-  await page.getByText("из 2100 ккал").waitFor();
+  await page.getByText(`из ${rough} ккал`).waitFor();
+  await sheetsClosed();
+  const body = await saved("foodGoals");
+  assert.deepEqual([body.kcal, body.aim, body.sex, body.height, body.born], [rough, "lose", "m", 178, new Date().getFullYear() - 31]);
+  await page.reload();
+  await button("Настройки").tap();
+  await rowOf("Цель").getByText(`Похудеть · ${rough} ккал`).waitFor();
+  await rowOf("Цель").tap();
+  assert.equal(await height.isVisible(), false, "asked only once");
+  await shot("8-again");
+  await page.getByText("О вас").tap();
+  assert.deepEqual([await height.inputValue(), await age.inputValue()], ["178", "31"]);
+  await closeSheet();
+  await sheetsClosed();
+
+  // Совсем новый человек: вес спрашиваем здесь же, и он попадает в общий журнал.
+  await page.evaluate(p => { for (const id of ["foodGoals", "bodyweight"]) remoteWrite(p + id, null); const s = remoteRead(p + "settings"); delete s.bodyweightKg; remoteWrite(p + "settings", s); }, meta);
+  await page.reload();
+  await button("Задать цель").tap();
+  await button("Держать вес").tap();
+  await button("Женский").tap();
+  await height.fill("165");
+  await age.fill("35");
+  assert.match(await text(), /Заполните/);
+  await page.getByLabel("Вес тела").fill("60");
+  assert.match(await text(), /^1900 ккал в день Вес будет держаться/);
+  await shot("9-new");
+  await button("Сохранить").tap();
+  await page.getByText("из 1900 ккал").waitFor();
+  await sheetsClosed();
+  assert.deepEqual(Object.values((await saved("bodyweight")).items).map(w => w.weight), [60]);
+  assert.equal((await saved("settings")).restSec, 95);
   assert.deepEqual(errors, []);
 }
 

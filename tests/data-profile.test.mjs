@@ -261,7 +261,7 @@ test("a copy with meals is not replaced by one that lost them, and deleting a fe
 });
 
 test("meals and the daily goal are in the backup and come back without touching newer ones", async () => {
-  const goals = { id: "foodGoals", kcal: 2200, p: 120, f: 0, c: 0, aim: "lose", at: 5 }, META = "fitnessApp/users/tester1/meta/";
+  const goals = { id: "foodGoals", kcal: 2200, p: 120, f: 0, c: 0, aim: "lose", at: 5, sex: "m", height: 178, born: 1998 }, META = "fitnessApp/users/tester1/meta/";
   await reload("Old", null);
   await backups.forgetCopies("tester1");
   localStorage.setItem("fitness:tester1:cache:meta", JSON.stringify(Object.fromEntries([...meals(30), goals, { id: "init", catalogVersion: 99 }, { id: "food-broken" }].map(d => [d.id, d]))));

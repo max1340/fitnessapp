@@ -6,7 +6,7 @@ import { activateUserSession, uid, state, DEFAULT_SETTINGS, logBodyweight, userU
 import { watchCollection, saveDoc, removeDoc, flushOfflineQueue, lsGetUser, lsSetUser } from "./db.js";
 import { fromKg, bodyweightToKg, bodyweightLimits } from "./metrics.js";
 import { getLang, t } from "./i18n.js";
-import { FOOD_PREFIX, GOALS_ID, NUTRIENTS, cleanItem, totals, readMeal, isSameDay, addDays, mealsOfDay, frequentMeals } from "./food.js";
+import { FOOD_PREFIX, GOALS_ID, cleanItem, totals, readMeal, isSameDay, addDays, mealsOfDay, frequentMeals } from "./food.js";
 import { savePhoto, loadPhoto, prunePhotos } from "./foodPhotos.js";
 import { access, expectShared, foodOpen, loadStatus, onAccess, watchAccess } from "./foodServer.js";
 import { canCount, ownKey, usesShared } from "./foodKeys.js";
@@ -15,7 +15,8 @@ import { keyActions, onSettingsChange, openAiSettings } from "./foodSettings.js"
 import { openMeal } from "./foodMeal.js";
 import { group, macroGrid, numberRow, row } from "./foodList.js";
 import { openWeek } from "./foodWeek.js";
-import { AIM_IDS, aimKcal, energyUse, planNews, weeklyChange } from "./foodPlan.js";
+import { aimKcal, aimOf, energyUse, planNews, readGoals, roughUse } from "./foodPlan.js";
+import { openGoalSheet } from "./foodGoals.js";
 import { foodStrings } from "./foodStrings.js";
 
 const view = document.getElementById("view");
@@ -25,7 +26,7 @@ const head = document.getElementById("food-head");
 let S = foodStrings();
 let owner = null;
 let meals = [];
-let goals = {};
+let goals = readGoals();
 let weights = [];
 let loaded = false;
 let synced = false; // цели известны точно: ответила база или они есть в копии на устройстве
@@ -92,12 +93,12 @@ function ring(share) {
   return svg;
 }
 
-function summary(sum, plan) {
+function summary(sum) {
   const goal = goals.kcal;
   return h("section", { class: "fd-summary" },
     h("div", { class: "fd-kcal" + (goal ? " has-goal" : "") }, goal ? ring(Math.min(1, sum.kcal / goal)) : null,
       h("strong", {}, String(sum.kcal)), h("span", {}, goal ? S.ofGoal(goal) : S.kcal)),
-    goal ? null : h("button", { class: "btn small", type: "button", onclick: () => openGoals() }, plan.use ? S.pickGoal : S.setGoal),
+    goal ? null : h("button", { class: "btn small", type: "button", onclick: () => openGoals() }, S.setGoal),
     sum.kcal || goals.p || goals.f || goals.c ? macroGrid(sum, goals) : null);
 }
 
@@ -128,9 +129,9 @@ function paintClosed() {
 }
 
 /** Строка на сегодняшнем экране: цель, вписанную руками, можно сверить с записями, а прежнюю подсказку пора уточнить. */
-function planRow(plan) {
+function planRow() {
   if (day !== null) return null;
-  const news = planNews(plan, goals, Number(lsGetUser(owner, PLAN_SEEN)), Date.now());
+  const plan = knownUse(), news = planNews(plan, goals, Number(lsGetUser(owner, PLAN_SEEN)), Date.now());
   if (!news) return null;
   return group(news === "first" ? row(S.planFirst, () => openGoals(), { sub: S.planFirstSub })
     : row(S.planUpdate, () => openGoals(true), { sub: S.planUpdateSub, value: `${aimKcal(plan, goals.aim)} ${S.kcal}` }));
@@ -142,13 +143,13 @@ function render() {
   clear(view);
   if (!open) { paintClosed(); return; }
   if (!loaded) { view.append(h("p", { class: "empty" }, S.loading)); return; }
-  const list = mealsOfDay(meals, currentDay()), jobs = mealsOfDay(pendingJobs(), currentDay()), plan = energyUse({ meals, weights }, Date.now());
-  view.append(dayNav(), summary(totals(list.flatMap(m => m.items)), plan));
+  const list = mealsOfDay(meals, currentDay()), jobs = mealsOfDay(pendingJobs(), currentDay());
+  view.append(dayNav(), summary(totals(list.flatMap(m => m.items))));
   if (!canCount() && !expectShared()) {
     view.append(h("section", { class: "panel fd-connect" }, h("h3", {}, S.connectTitle),
       h("p", { class: "muted" }, access.admin ? S.connectAdmin : S.connectText), keyActions()));
   }
-  view.append(...[planRow(plan)].filter(Boolean), list.length || jobs.length ? group([...list.map(mealRow), ...jobs.map(jobRow)])
+  view.append(...[planRow()].filter(Boolean), list.length || jobs.length ? group([...list.map(mealRow), ...jobs.map(jobRow)])
     : h("p", { class: "empty" }, day === null ? S.emptyHint : S.empty));
 }
 
@@ -183,7 +184,7 @@ function openMenu() {
     if (history.state?.overlayDepth) location.replace("admin.html"); else location.assign("admin.html");
   };
   const sh = sheet(h("div", { class: "stack fd-form" },
-    group([row(S.goalTitle, go(() => openGoals()), { value: goals.kcal ? `${goals.kcal} ${S.kcal}` : S.notSet }),
+    group([row(S.goalTitle, go(() => openGoals()), { value: goalText() || S.notSet }),
       row(S.aiTitle, go(() => openAiSettings()), { value: usesShared() ? S.sharedKey : ownKey() ? S.ownKey : S.notSet })]),
     access.admin ? group(row(S.adminTitle, manage, { sub: S.adminSub, value: waiting() ? S.newRequests(waiting()) : "" })) : null), { title: S.settings });
 }
@@ -303,48 +304,28 @@ function storeCounted({ id, t, title, answer }) {
 
 const app = { day: currentDay, save: storeMeal, remove: deleteMeal, thumb: thumbImage, keepThumb };
 
-/* ---------- Цель на день ---------- */
+/* ---------- Цель ---------- */
 const PLAN_SEEN = "food:planSeen";
+const knownUse = () => energyUse({ meals, weights }, Date.now());
+const lastKg = () => weights.at(-1)?.weight || Number(state.settings.bodyweightKg) || 0;
 
-/** fresh — открыли, чтобы уточнить прежнюю подсказку: в поле сразу новое число. */
+/** «Похудеть · 2000 ккал». Для калорий, вписанных руками, направление видно по расходу. */
+function goalText() {
+  if (!goals.kcal) return "";
+  const known = knownUse(), aim = goals.aim || aimOf(known.use ? known : roughUse(goals, lastKg(), Date.now()), goals.kcal);
+  return [S.aims[aim], `${goals.kcal} ${S.kcal}`].filter(Boolean).join(" · ");
+}
+
 function openGoals(fresh = false) {
   dismissUndo();
-  if (!synced) { toast(S.goalWait); return; } // иначе пустая форма затёрла бы сохранённые цели
-  const plan = energyUse({ meals, weights }, Date.now()), next = {};
-  let { aim } = goals;
-  const field = (key, label, unit, changed = () => {}) => numberRow(label, unit, goals[key], v => { next[key] = Math.round(v); changed(); });
-  const kcal = field("kcal", S.calories, S.kcal, () => { aim = ""; paint(); });
-  const forecast = h("p", { class: "fd-note", "aria-live": "polite" });
-  const aims = AIM_IDS.map(id => h("button", { type: "button", dataset: { id }, onclick: () => { haptic("light"); pick(id); } }, S.aims[id]));
-
-  function pick(id) {
-    aim = id;
-    next.kcal = aimKcal(plan, id);
-    kcal.set(next.kcal);
-    paint();
-  }
-  /** Прогноз идёт за числом в поле, даже если его вписали руками. */
-  function paint() {
-    if (!plan.use) return;
-    const change = weeklyChange(plan, next.kcal ?? goals.kcal), size = Math.abs(change);
-    for (const btn of aims) btn.setAttribute("aria-pressed", String(btn.dataset.id === aim));
-    forecast.textContent = [S.planUse(plan.use), change === null ? "" : size < 0.05 ? S.planKeep : (change < 0 ? S.planLose : S.planGain)(fmtWeight(size))].filter(Boolean).join(" ");
-  }
-
-  const sh = sheet(h("form", { class: "stack fd-form", onsubmit: e => {
-    e.preventDefault();
-    goals = { ...goals, ...next, aim, at: Date.now() };
+  if (!synced) { toast(S.goalWait); return; } // иначе пустая форма затёрла бы сохранённую цель
+  const known = knownUse();
+  openGoalSheet({ goals, known, kg: lastKg(), fresh, onClose: render, save: (value, kg) => {
+    goals = readGoals(value);
     saveDoc("meta", { id: GOALS_ID, ...goals }).catch(err => console.error("save goals", err));
-    haptic("success");
-    sh.close();
-  } },
-    plan.use ? h("section", { class: "fd-section fd-aims" }, h("h2", {}, S.aimTitle), h("div", { class: "fd-seg", role: "group", "aria-label": S.aimTitle }, aims), forecast) : null,
-    group([kcal, field("p", S.protein, S.g), field("f", S.fat, S.g), field("c", S.carbs, S.g)].map(f => f.el),
-      { note: plan.use ? S.goalHint : `${S.goalHint} ${plan.need === "weight" ? S.planNeedWeight : S.planNeedTime}` }),
-    h("button", { class: "btn primary", type: "submit" }, S.save)), { title: S.goalTitle, onClose: render });
-  if (!plan.use) return;
-  lsSetUser(owner, PLAN_SEEN, String(Date.now()));
-  if (fresh && aim) pick(aim); else paint();
+    if (kg && bodyKnown) { logBodyweight(kg); weights = state.bodyweightLog; }
+  } });
+  if (known.use) lsSetUser(owner, PLAN_SEEN, String(Date.now()));
 }
 
 /* ---------- Вес тела ---------- */
@@ -385,11 +366,11 @@ function watchDiary(jobsReady) {
   let shown = "", pruned = false;
   watchCollection("meta", (docs, fromCache) => {
     meals = docs.map(readMeal).filter(Boolean);
-    const saved = docs.find(d => d.id === GOALS_ID) || {};
-    goals = { ...Object.fromEntries(NUTRIENTS.map(k => [k, Number(saved[k]) || 0])), aim: AIM_IDS.includes(saved.aim) ? saved.aim : "", at: Number(saved.at) || 0 };
+    const saved = docs.find(d => d.id === GOALS_ID);
+    goals = readGoals(saved);
     readBody(docs, fromCache);
     loaded = true;
-    synced ||= !fromCache || !!saved.id;
+    synced ||= !fromCache || !!saved;
     if (!fromCache && !pruned) {
       pruned = true;
       jobsReady.then(() => prunePhotos(owner, new Set([...meals, ...pendingJobs()].map(m => m.id)))).catch(() => {});

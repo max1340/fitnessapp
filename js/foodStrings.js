@@ -9,7 +9,7 @@ const RU = {
 
   today: "Сегодня", yesterday: "Вчера", prevDay: "Предыдущий день", nextDay: "Следующий день",
   kcal: "ккал", g: "г", calories: "Калории", protein: "Белки", fat: "Жиры", carbs: "Углеводы",
-  ofGoal: n => `из ${n} ккал`, setGoal: "Задать цель", pickGoal: "Подобрать цель", settings: "Настройки", notSet: "Не задано",
+  ofGoal: n => `из ${n} ккал`, setGoal: "Задать цель", settings: "Настройки", notSet: "Не задано",
 
   connectTitle: "Подключите ИИ", connectText: "Нужен ключ OpenRouter, Google или Claude. Вписывать еду вручную можно и без него.",
   connectAdmin: "Общий ключ заработает у вас и у всех, кому вы откроете «Еду».",
@@ -42,10 +42,12 @@ const RU = {
   removed: "Запись удалена", undo: "Отменить",
   discard: "Закрыть без сохранения?", discardOk: "Закрыть", retry: "Повторить",
 
-  goalTitle: "Цель на день", goalHint: "Можно заполнить только калории.", goalWait: "Цели ещё загружаются. Попробуйте, когда появится сеть.",
-  aimTitle: "Что делать с весом?", aims: { lose: "Снижать", keep: "Держать", gain: "Набирать" }, planUse: kcal => `Вы тратите около ${kcal} ккал в день.`,
-  planKeep: "С такой целью вес будет держаться.", planLose: w => `С такой целью вес будет снижаться примерно на ${w} в неделю.`, planGain: w => `С такой целью вес будет расти примерно на ${w} в неделю.`,
-  planNeedTime: "Через две-три недели записей подскажу их сам.", planNeedWeight: "Через две-три недели записей подскажу их сам. Для этого взвешивайтесь хотя бы два раза в неделю: вес записывается через «+».",
+  goalTitle: "Цель", aims: { lose: "Похудеть", keep: "Держать вес", gain: "Набрать" }, kcalPerDay: "ккал в день", goalWait: "Цель ещё загружается. Попробуйте, когда появится сеть.",
+  goalStart: "Выберите цель, и я посчитаю, сколько калорий съедать в день.", goalAsk: "Заполните строки ниже, и я посчитаю калории.",
+  goalLight: "Ваш вес уже ниже нормы, поэтому худеть не предлагаю.", goalMinor: "Расчёт подходит только взрослым. Калории можно вписать вручную.",
+  forecast: { lose: w => `Вес будет снижаться примерно на ${w} в неделю.`, keep: () => "Вес будет держаться.", gain: w => `Вес будет расти примерно на ${w} в неделю.` },
+  planUse: kcal => `Вы тратите около ${kcal} ккал в день.`, planRough: kcal => `Вы тратите примерно ${kcal} ккал в день. Записывайте еду и дважды в неделю вес, и расчёт станет точнее.`,
+  aboutTitle: "О вас", sex: "Пол", sexes: { m: "Мужской", f: "Женский" }, height: "Рост", cm: "см", age: "Возраст", years: n => plural(n, "год", "года", "лет"),
   planFirst: "Цель по вашим записям", planFirstSub: "Сколько калорий вам нужно на самом деле", planUpdate: "Уточнить цель", planUpdateSub: "По последним записям",
   logWeight: "Записать вес", weightToday: "Вес сегодня", weightWait: "Вес ещё загружается. Попробуйте, когда появится сеть.",
   weekTitle: "Итоги недели", prevWeek: "Предыдущая неделя", nextWeek: "Следующая неделя", weekKcal: "Калории по дням", goalLine: n => `цель ${n}`, noRecords: "нет записей",
@@ -118,7 +120,7 @@ const EN = {
 
   today: "Today", yesterday: "Yesterday", prevDay: "Previous day", nextDay: "Next day",
   kcal: "kcal", g: "g", calories: "Calories", protein: "Protein", fat: "Fat", carbs: "Carbs",
-  ofGoal: n => `of ${n} kcal`, setGoal: "Set a goal", pickGoal: "Work out a goal", settings: "Settings", notSet: "Not set",
+  ofGoal: n => `of ${n} kcal`, setGoal: "Set a goal", settings: "Settings", notSet: "Not set",
 
   connectTitle: "Connect the AI", connectText: "You need an OpenRouter, Google or Claude key. You can add food by hand without one.",
   connectAdmin: "The shared key will work for you and for everyone you let in.",
@@ -151,10 +153,12 @@ const EN = {
   removed: "Entry deleted", undo: "Undo",
   discard: "Close without saving?", discardOk: "Close", retry: "Try again",
 
-  goalTitle: "Daily goal", goalHint: "Calories alone are enough.", goalWait: "Your goals are still loading. Try again once you are online.",
-  aimTitle: "What about your weight?", aims: { lose: "Lose", keep: "Keep", gain: "Gain" }, planUse: kcal => `You use about ${kcal} kcal a day.`,
-  planKeep: "With this goal your weight will hold.", planLose: w => `With this goal you will lose about ${w} a week.`, planGain: w => `With this goal you will gain about ${w} a week.`,
-  planNeedTime: "After two or three weeks of entries I will suggest them for you.", planNeedWeight: "After two or three weeks of entries I will suggest them for you. For that, weigh yourself at least twice a week: use “+” to log your weight.",
+  goalTitle: "Goal", aims: { lose: "Lose weight", keep: "Maintain", gain: "Gain" }, kcalPerDay: "kcal a day", goalWait: "Your goal is still loading. Try again once you are online.",
+  goalStart: "Choose a goal to see how many calories to eat a day.", goalAsk: "Fill in the rows below to see your calories.",
+  goalLight: "Your weight is already below the healthy range, so losing more is not offered.", goalMinor: "This estimate is for adults only. You can add the calories by hand.",
+  forecast: { lose: w => `You will lose about ${w} a week.`, keep: () => "Your weight will hold.", gain: w => `You will gain about ${w} a week.` },
+  planUse: kcal => `You use about ${kcal} kcal a day.`, planRough: kcal => `You use roughly ${kcal} kcal a day. Log your food, and your weight twice a week, to make this more precise.`,
+  aboutTitle: "About you", sex: "Sex", sexes: { m: "Male", f: "Female" }, height: "Height", cm: "cm", age: "Age", years: n => (n === 1 ? "year" : "years"),
   planFirst: "A goal from your entries", planFirstSub: "How many calories you really need", planUpdate: "Adjust the goal", planUpdateSub: "Based on your latest entries",
   logWeight: "Log weight", weightToday: "Weight today", weightWait: "Your weight is still loading. Try again once you are online.",
   weekTitle: "Week summary", prevWeek: "Previous week", nextWeek: "Next week", weekKcal: "Calories by day", goalLine: n => `goal ${n}`, noRecords: "nothing logged",

@@ -1,6 +1,7 @@
-// Подсказка цели: сколько калорий человек тратит на самом деле, по его весу и записям еды. Без DOM и сети.
-// Если вес стоит, съеденное равно расходу; если меняется, разница видна по килограммам.
-import { addDays, totals } from "./food.js";
+// Подсказка цели: сколько калорий человек тратит. Без DOM и сети.
+// Сначала примерно, по росту, возрасту и весу; потом на самом деле, по записям: если вес стоит, съеденное равно расходу,
+// если меняется, разница видна по килограммам.
+import { NUTRIENTS, addDays, totals } from "./food.js";
 
 const DAY = 864e5, KCAL_IN_KG = 7700;
 const WINDOW = 35; // смотрим не дальше пяти недель: расход со временем меняется
@@ -9,13 +10,36 @@ const MIN_SPAN = 13, MIN_DAYS = 10; // две недели между взвеш
 const NOISE = 0.5; // кг: на столько вес гуляет изо дня в день из-за воды
 const MAX_ERROR = 250; // ккал: точнее по домашним весам за эти сроки не выйдет, а с большей ошибкой подсказка вредна
 const LOWEST = 1200; // ниже этого цель не предлагаем
+const ACTIVITY = 1.45; // между сидячей жизнью и тренировками 3–5 раз в неделю; точнее покажут записи
+const STILL = 0.05; // кг в неделю: меньше — вес держится
 
 /** Доля веса тела в неделю. */
 const AIMS = { lose: -0.005, keep: 0, gain: 0.0025 };
 export const AIM_IDS = Object.keys(AIMS);
+export const SEXES = ["m", "f"];
 
 const round50 = n => Math.round(n / 50) * 50;
 const dayOf = t => new Date(t).setHours(0, 0, 0, 0);
+
+/** Цель из базы в проверенном виде. aim — выбранная подсказка, пусто — калории вписаны руками; born — год рождения. */
+export function readGoals(doc) {
+  const born = Number(doc?.born), height = Number(doc?.height);
+  return { ...Object.fromEntries(NUTRIENTS.map(k => [k, Number(doc?.[k]) || 0])), aim: AIM_IDS.includes(doc?.aim) ? doc.aim : "", at: Number(doc?.at) || 0,
+    sex: SEXES.includes(doc?.sex) ? doc.sex : "", height: isHeight(height) ? height : 0, born: isAdult(born) ? born : 0 };
+}
+
+export const ageOf = (born, now = Date.now()) => (born ? new Date(now).getFullYear() - born : 0);
+export const isHeight = cm => cm >= 120 && cm <= 230;
+export const isAdult = (born, now) => ageOf(born, now) >= 18 && ageOf(born, now) <= 100; // формула только для взрослых
+/** Вес уже ниже нормы (индекс массы тела меньше 18,5): худеть не предлагаем. */
+export const isLight = (height, kg) => isHeight(height) && kg > 0 && kg / (height / 100) ** 2 < 18.5;
+
+/** Примерный расход, пока записей мало: формула Миффлина — Сан-Жеора. Чего-то не хватает — {}. */
+export function roughUse({ sex, height, born }, kg, now) {
+  if (!SEXES.includes(sex) || !isHeight(height) || !isAdult(born, now) || !(kg > 0)) return {};
+  const base = 10 * kg + 6.25 * height - 5 * ageOf(born, now) + (sex === "m" ? 5 : -161);
+  return { use: Math.max(LOWEST, round50(base * ACTIVITY)), kg, rough: true };
+}
 
 /** Съеденное по дням до сегодняшнего, без пропусков длиннее GAP: [[день, ккал]], старые впереди. */
 function foodDays(meals, today) {
@@ -42,21 +66,20 @@ function trend(log) {
 }
 
 /**
- * → { use, kg }: расход в день и нынешний вес. Записей мало — { need: "weight" | "time" }: чаще взвешиваться или просто подождать.
+ * → { use, kg }: расход в день и нынешний вес; записей мало — {}.
  * weights: [{ t, weight }] в кг. Дни, где записано меньше половины обычного, считаем недописанными.
  */
 export function energyUse({ meals, weights }, now) {
   const days = foodDays(meals, dayOf(now));
-  if (!days.length) return { need: "weight" };
+  if (!days.length) return {};
   const start = days[0][0], end = Math.min(now, addDays(days.at(-1)[0], 2));
   const log = weights.filter(w => w?.weight > 0 && w.t >= start && w.t <= end).sort((a, b) => a.t - b.t);
   const middle = days.map(d => d[1]).sort((a, b) => a - b)[days.length >> 1], full = days.filter(d => d[1] >= middle / 2);
-  const later = { need: log.length < 2 * Math.ceil((end - start) / DAY / 7) ? "weight" : "time" };
-  if (full.length < MIN_DAYS || log.length < 4 || log.at(-1).t - log[0].t < MIN_SPAN * DAY - DAY / 2) return later;
+  if (full.length < MIN_DAYS || log.length < 4 || log.at(-1).t - log[0].t < MIN_SPAN * DAY - DAY / 2) return {};
   const { slope, error, kg } = trend(log);
-  if (error * KCAL_IN_KG > MAX_ERROR) return later;
+  if (error * KCAL_IN_KG > MAX_ERROR) return {};
   const use = full.reduce((sum, d) => sum + d[1], 0) / full.length - slope * KCAL_IN_KG;
-  if (use < LOWEST || use < kg * 18 || use > kg * 60) return later; // так не бывает: опечатка в весе или записана не вся еда
+  if (use < LOWEST || use < kg * 18 || use > kg * 60) return {}; // так не бывает: опечатка в весе или записана не вся еда
   return { use: round50(use), kg };
 }
 
@@ -70,6 +93,13 @@ export function aimKcal({ use, kg }, aim) {
 export function weeklyChange({ use, kg }, kcal) {
   const change = (kcal - use) * 7 / KCAL_IN_KG;
   return kcal >= LOWEST && Math.abs(change) <= kg * 0.01 ? change : null;
+}
+
+/** Куда поведут вес такие калории: "lose" | "keep" | "gain"; "" — неизвестно. */
+export function aimOf({ use }, kcal) {
+  if (!use || !kcal) return "";
+  const change = (kcal - use) * 7 / KCAL_IN_KG;
+  return Math.abs(change) < STILL ? "keep" : change < 0 ? "lose" : "gain";
 }
 
 /** Что предложить тому, у кого цель уже есть: "first" — сверить её с записями, "update" — прежняя подсказка устарела. seen — когда её открывали. */

@@ -140,8 +140,15 @@ button.fd-row:focus-visible { outline: 2px solid var(--fg); outline-offset: -3px
 .fd-more summary::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
 .fd-more[open] summary::after { transform: translateY(2px) rotate(-135deg); }
 
-.fd-aims .fd-seg { margin: 0; }
-.fd-aims .fd-seg button { min-height: 46px; }
+/* ---------- Цель ---------- */
+.fd-seg.fd-aims { flex: none; margin: 0; }
+.fd-aims button { min-height: 46px; white-space: nowrap; }
+.fd-plan { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 112px; padding: 0 8px; text-align: center; text-wrap: balance; }
+.fd-plan strong { font-size: 52px; font-weight: 700; line-height: 1; letter-spacing: -.03em; }
+.fd-plan span { color: var(--mut); }
+.fd-plan p { margin-top: 6px; }
+.fd-plan .fd-note { padding: 0; }
+.fd-form > .fd-more { margin-top: -12px; }
 
 /* ---------- Итоги недели ---------- */
 .fd-week-chart { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
@@ -201,6 +208,7 @@ button.fd-row:focus-visible { outline: 2px solid var(--fg); outline-offset: -3px
 @media (min-width: 700px) { .sheet { border-radius: 28px; } }
 @media (min-width: 980px) { .view.ad-view:not(.enter) > .stack { display: flex; } } /* styles.css делит такие блоки на две колонки */
 @media (max-width: 350px) {
+  .fd-aims button { font-size: 14px; }
   .fd-kcal.has-goal { width: 200px; height: 200px; }
   .fd-macro strong { font-size: 17px; }
 }

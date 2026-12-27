@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addDays } from "../js/food.js";
-import { aimKcal, energyUse, planNews, weeklyChange } from "../js/foodPlan.js";
+import { aimKcal, aimOf, energyUse, isLight, planNews, readGoals, roughUse, weeklyChange } from "../js/foodPlan.js";
 
 const now = new Date(2026, 3, 20, 15).getTime(); // в этот отрезок попадает перевод часов
 const day = ago => addDays(new Date(2026, 3, 20, 0).getTime(), -ago);
@@ -26,14 +26,14 @@ test("real use is found while losing, holding and gaining", () => {
   near(energyUse(person(), now).kg, 80 - 400 / 7700 * 28, 0.3, "current weight");
 });
 
-test("no advice until there is enough to go on, and the missing part is named", () => {
+test("no advice from the entries until there is enough to go on", () => {
   const all = person();
-  assert.deepEqual(energyUse({ meals: [], weights: all.weights }, now), { need: "weight" });
-  assert.deepEqual(energyUse({ meals: all.meals, weights: [] }, now), { need: "weight" });
-  assert.deepEqual(energyUse(person({ days: 20, every: 7 }), now), { need: "weight" }, "once a week is not enough so soon");
-  assert.deepEqual(energyUse(person({ days: 9 }), now), { need: "time" });
-  assert.deepEqual(energyUse(person({ days: 13, every: 3 }), now), { need: "time" }, "too short to tell water from fat");
-  assert.deepEqual(energyUse({ meals: all.meals.filter(m => m.t > day(10)), weights: all.weights }, now), { need: "time" });
+  assert.deepEqual(energyUse({ meals: [], weights: all.weights }, now), {});
+  assert.deepEqual(energyUse({ meals: all.meals, weights: [] }, now), {});
+  assert.deepEqual(energyUse(person({ days: 20, every: 7 }), now), {}, "once a week is not enough so soon");
+  assert.deepEqual(energyUse(person({ days: 9 }), now), {});
+  assert.deepEqual(energyUse(person({ days: 13, every: 3 }), now), {}, "too short to tell water from fat");
+  assert.deepEqual(energyUse({ meals: all.meals.filter(m => m.t > day(10)), weights: all.weights }, now), {});
 });
 
 test("half-written days, today and old entries do not spoil the result", () => {
@@ -54,6 +54,28 @@ test("a mistyped weight gives no advice instead of a wrong one", () => {
   assert.equal(energyUse(person({ use: 900, eat: 700, kg: 80 }), now).use, undefined, "most of the food is not logged");
 });
 
+test("a rough use from height, age and weight, for adults only", () => {
+  const he = { sex: "m", height: 178, born: 1998 }, she = { sex: "f", height: 165, born: 1991 }; // в 2026 году 28 и 35 лет
+  assert.deepEqual(roughUse(he, 73, now), { use: 2500, kg: 73, rough: true }); // (730 + 1112,5 − 140 + 5) × 1,45 = 2475
+  assert.deepEqual(roughUse(she, 60, now), { use: 1900, kg: 60, rough: true }); // (600 + 1031,25 − 175 − 161) × 1,45 = 1878
+  assert.equal(aimKcal(roughUse(he, 73, now), "lose"), 2100);
+  assert.equal(roughUse({ sex: "f", height: 140, born: 1936 }, 38, now).use, 1200, "never below 1200");
+  for (const [body, kg] of [[{}, 73], [{ ...he, sex: "" }, 73], [{ ...he, height: 17 }, 73], [{ ...he, born: 0 }, 73], [{ ...he, born: 2010 }, 73], [he, 0]])
+    assert.deepEqual(roughUse(body, kg, now), {}, JSON.stringify([body, kg]));
+  assert.deepEqual([isLight(178, 58), isLight(178, 59), isLight(0, 40)], [true, false, false]);
+});
+
+test("the direction is read from the calories, and a saved goal is checked", () => {
+  const plan = { use: 2600, kg: 80 };
+  assert.deepEqual([2150, 2560, 2600, 2700, 0].map(kcal => aimOf(plan, kcal)), ["lose", "keep", "keep", "gain", ""]);
+  assert.equal(aimOf({}, 2000), "");
+  const empty = { kcal: 0, p: 0, f: 0, c: 0, aim: "", at: 0, sex: "", height: 0, born: 0 };
+  assert.deepEqual(readGoals(), empty);
+  assert.deepEqual(readGoals({ id: "foodGoals", kcal: "2000", aim: "fly", sex: "x", height: 17, born: 5, at: null }), { ...empty, kcal: 2000 });
+  const full = { kcal: 2100, p: 120, f: 0, c: 0, aim: "lose", at: 5, sex: "m", height: 178, born: 1998 };
+  assert.deepEqual(readGoals({ id: "foodGoals", ...full }), full);
+});
+
 test("goals stay moderate", () => {
   const plan = { use: 2600, kg: 80 };
   assert.deepEqual(["lose", "keep", "gain"].map(aim => aimKcal(plan, aim)), [2150, 2600, 2800]);
@@ -68,7 +90,7 @@ test("goals stay moderate", () => {
 
 test("the day screen offers a goal once and later only when it is out of date", () => {
   const plan = { use: 2600, kg: 80 }, goals = { kcal: 2150, aim: "lose", at: addDays(now, -20) };
-  assert.equal(planNews({ need: "time" }, {}, 0, now), null);
+  assert.equal(planNews({}, {}, 0, now), null);
   assert.equal(planNews(plan, {}, 0, now), null, "without a goal its own button says it");
   assert.equal(planNews(plan, { kcal: 2000 }, 0, now), "first", "a goal typed by hand");
   assert.equal(planNews(plan, { kcal: 2000 }, now - 1, now), null, "already seen");
