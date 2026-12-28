@@ -4,24 +4,26 @@ import { userUnit, unitLabel, fmtWeight } from "./store.js";
 import { bodyweightToKg } from "./metrics.js";
 import { NUTRIENTS } from "./food.js";
 import { group, numberRow } from "./foodList.js";
-import { AIM_IDS, SEXES, ageOf, aimKcal, aimOf, isAdult, isHeight, isLight, roughUse, weeklyChange } from "./foodPlan.js";
+import { AIM_IDS, DAY_IDS, SEXES, ageOf, aimKcal, aimOf, isAdult, isHeight, isLight, weeklyChange } from "./foodPlan.js";
 import { foodStrings } from "./foodStrings.js";
 
 /**
- * known — расход по записям (energyUse); пока его нет, считаем по росту, возрасту и весу. kg — последний вес, 0 — не записан.
+ * planOf(цель, вес) → расход: по записям, а пока их мало — примерный (rough). kg — последний вес, 0 — не записан.
  * fresh — открыли, чтобы уточнить прежнюю цель: сразу показываем новое число.
- * save(цель, вес): вес — если его вписали здесь.
+ * advise(цель, вес, apply) — сверка с ИИ; null — нечем. save(цель, вес): вес — если его вписали здесь.
+ * → { refresh() }: догрузились тренировки, расход мог измениться.
  */
-export function openGoalSheet({ goals, known, kg, fresh, save, onClose }) {
+export function openGoalSheet({ goals, planOf, kg, fresh, advise, save, onClose }) {
   const S = foodStrings(), unit = userUnit(), next = { ...goals };
-  let typedKg = 0;
-  const plan = () => (known.use ? known : roughUse(next, kg || typedKg, Date.now()));
-  const complete = !!plan().use;
+  let typedKg = 0, counted = fresh; // counted — на экране наше число, а не сохранённое раньше
+  const plan = () => planOf(next, kg || typedKg);
+  const start = plan(), known = start.use && !start.rough;
 
   const pressed = (buttons, id) => { for (const btn of buttons) btn.setAttribute("aria-pressed", String(btn.dataset.id === id)); };
   const choice = (ids, names, onPick) => ids.map(id => h("button", { type: "button", dataset: { id }, onclick: () => { haptic("light"); onPick(id); } }, names[id]));
   const aims = choice(AIM_IDS, S.aims, id => { next.aim = id; count(); });
   const sexes = choice(SEXES, S.sexes, id => { next.sex = id; changed(); });
+  const days = choice(DAY_IDS, S.days, id => { next.day = id; next.factor = 0; changed(); }); // сказал сам — оценка ИИ больше не нужна
 
   const number = key => v => { next[key] = Math.round(v); };
   const kcal = numberRow(S.calories, S.kcal, goals.kcal, v => { next.kcal = Math.round(v); next.aim = ""; paint(); });
@@ -34,13 +36,20 @@ export function openGoalSheet({ goals, known, kg, fresh, save, onClose }) {
   const weight = kg ? null : numberRow(S.weightLabel, unitLabel(unit), 0, v => { typedKg = bodyweightToKg(v, unit) || 0; changed(); });
 
   const result = h("div", { class: "fd-plan", "aria-live": "polite" });
-  const about = known.use ? null : h("details", { class: "fd-more", open: !complete }, h("summary", {}, S.aboutTitle),
-    group([h("div", { class: "fd-row" }, h("span", { class: "grow" }, S.sex), h("div", { class: "fd-seg", role: "group", "aria-label": S.sex }, sexes)),
+  const adviseBtn = advise && h("button", { class: "btn small fd-advise", type: "button", onclick: () => advise(next, kg || typedKg, factor => {
+    next.aim ||= aimOf(plan(), next.kcal);
+    next.factor = factor;
+    changed();
+  }) }, S.adviceGoal);
+  const about = known ? null : h("details", { class: "fd-more", open: !start.use || start.rough === "middle" }, h("summary", {}, S.aboutTitle),
+    group([h("div", { class: "fd-row fd-day" }, h("span", { class: "grow" }, h("span", {}, S.day), h("small", {}, S.dayHint)), h("div", { class: "fd-seg", role: "group", "aria-label": S.day }, days)),
+      h("div", { class: "fd-row" }, h("span", { class: "grow" }, S.sex), h("div", { class: "fd-seg", role: "group", "aria-label": S.sex }, sexes)),
       height.el, age.el, weight?.el]));
 
   /** Калории по выбранной цели. Пока считать не из чего или цель вредна, числа нет. */
   function count() {
     const p = plan();
+    counted = true;
     next.kcal = p.use && !(next.aim === "lose" && isLight(next.height, p.kg)) ? aimKcal(p, next.aim) : 0;
     kcal.set(next.kcal);
     paint();
@@ -61,10 +70,12 @@ export function openGoalSheet({ goals, known, kg, fresh, save, onClose }) {
     const p = plan(), change = weeklyChange(p, next.kcal);
     pressed(aims, next.aim || aimOf(p, next.kcal));
     pressed(sexes, next.sex);
+    pressed(days, next.day);
+    if (adviseBtn) adviseBtn.hidden = !p.use;
     result.classList.remove("fd-error");
     clear(result).append(...(next.kcal ? [h("strong", {}, String(next.kcal)), h("span", {}, S.kcalPerDay)] : [h("p", {}, missing())]),
       ...(next.kcal && change !== null ? [h("p", {}, S.forecast[aimOf(p, next.kcal)](fmtWeight(Math.abs(change))))] : []),
-      ...(p.use ? [h("p", { class: "fd-note" }, (p.rough ? S.planRough : S.planUse)(p.use))] : []));
+      ...(p.use ? [h("p", { class: "fd-note" }, p.rough ? S.planRough[p.rough](p.use, p.training) : S.planUse(p.use))] : []));
   }
 
   const sh = sheet(h("form", { class: "stack fd-form", onsubmit: e => {
@@ -80,9 +91,11 @@ export function openGoalSheet({ goals, known, kg, fresh, save, onClose }) {
     haptic("success");
     sh.close();
   } },
-    h("div", { class: "fd-seg fd-aims", role: "group", "aria-label": S.goalTitle }, aims), result, about,
+    h("div", { class: "fd-seg fd-aims", role: "group", "aria-label": S.goalTitle }, aims), result, adviseBtn, about,
     h("details", { class: "fd-more" }, h("summary", {}, S.manualLong),
       group([kcal, numberRow(S.protein, S.g, goals.p, number("p")), numberRow(S.fat, S.g, goals.f, number("f")), numberRow(S.carbs, S.g, goals.c, number("c"))].map(f => f.el))),
     h("button", { class: "btn primary", type: "submit" }, S.save)), { title: S.goalTitle, onClose });
-  if (fresh && next.aim) count(); else paint();
+  const refresh = () => { if (counted) changed(); else paint(); };
+  refresh();
+  return { refresh };
 }

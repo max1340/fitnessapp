@@ -15,8 +15,10 @@ import { keyActions, onSettingsChange, openAiSettings } from "./foodSettings.js"
 import { openMeal } from "./foodMeal.js";
 import { group, macroGrid, numberRow, row } from "./foodList.js";
 import { openWeek } from "./foodWeek.js";
-import { aimKcal, aimOf, energyUse, planNews, readGoals, roughUse } from "./foodPlan.js";
+import { ageOf, aimKcal, aimOf, energyUse, planNews, readGoals, roughUse, trainingMinutes } from "./foodPlan.js";
 import { openGoalSheet } from "./foodGoals.js";
+import { openAdvice } from "./foodAdvice.js";
+import { buildFacts } from "./foodReview.js";
 import { foodStrings } from "./foodStrings.js";
 
 const view = document.getElementById("view");
@@ -28,6 +30,7 @@ let owner = null;
 let meals = [];
 let goals = readGoals();
 let weights = [];
+let sessions = []; // тренировки: нужны расчёту расхода, грузим при первом обращении к цели или итогам
 let loaded = false;
 let synced = false; // цели известны точно: ответила база или они есть в копии на устройстве
 let bodyKnown = false; // то же про вес тела
@@ -134,7 +137,7 @@ function planRow() {
   const plan = knownUse(), news = planNews(plan, goals, Number(lsGetUser(owner, PLAN_SEEN)), Date.now());
   if (!news) return null;
   return group(news === "first" ? row(S.planFirst, () => openGoals(), { sub: S.planFirstSub })
-    : row(S.planUpdate, () => openGoals(true), { sub: S.planUpdateSub, value: `${aimKcal(plan, goals.aim)} ${S.kcal}` }));
+    : row(S.planUpdate, () => openGoals({}), { sub: S.planUpdateSub, value: `${aimKcal(plan, goals.aim)} ${S.kcal}` }));
 }
 
 function render() {
@@ -154,7 +157,11 @@ function render() {
 }
 
 /* ---------- Шапка ---------- */
-const weekBtn = iconBtn("week", S.weekTitle, () => openWeek(() => ({ meals, weights, goals }), t => showDay(t + 432e5))); // полдень: добавленная там еда получит обычное время
+const weekBtn = iconBtn("week", S.weekTitle, () => {
+  watchSessions();
+  openWeek(() => ({ meals, weights, goals }), t => showDay(t + 432e5), // полдень: добавленная там еда получит обычное время
+    canCount() && planOf(goals, lastKg()).use ? () => advise(goals, lastKg(), factor => openGoals({ factor })) : null);
+});
 const gearBtn = iconBtn("gear", S.settings, () => openMenu(), "fd-gear");
 
 function buildChrome() {
@@ -177,6 +184,7 @@ function paintNews() {
 
 function openMenu() {
   dismissUndo(); // подсказка «Отменить» закрывала бы строки листа
+  watchSessions();
   const go = task => () => { sh.close(); task(); };
   // «Управление» занимает в истории место этого листа: «Назад» оттуда возвращает на экран дня, а не к открытому меню.
   const manage = () => {
@@ -309,23 +317,41 @@ const PLAN_SEEN = "food:planSeen";
 const knownUse = () => energyUse({ meals, weights }, Date.now());
 const lastKg = () => weights.at(-1)?.weight || Number(state.settings.bodyweightKg) || 0;
 
+let sessionsOff = null, goalSheet = null;
+function watchSessions() {
+  sessionsOff ||= watchCollection("sessions", docs => { sessions = docs; goalSheet?.refresh(); }, e => { sessionsOff = null; console.warn("food sessions:", e); });
+}
+
+/** Сколько человек тратит в день: по записям, а пока их мало — примерно (rough). */
+function planOf(who, kg) {
+  const now = Date.now(), known = knownUse(), rough = roughUse(who, kg, now, trainingMinutes(sessions, now));
+  return known.use ? { ...known, rest: rough.rest } : rough;
+}
+
+function advise(who, kg, apply) {
+  const plan = planOf(who, kg), person = { sex: who.sex, age: ageOf(who.born), height: who.height, day: who.day, aim: who.aim, goal: who.kcal, protein: who.p };
+  openAdvice({ plan, apply, facts: note => buildFacts({ person, plan, meals, weights, sessions, note }, Date.now()) });
+}
+
 /** «Похудеть · 2000 ккал». Для калорий, вписанных руками, направление видно по расходу. */
 function goalText() {
   if (!goals.kcal) return "";
-  const known = knownUse(), aim = goals.aim || aimOf(known.use ? known : roughUse(goals, lastKg(), Date.now()), goals.kcal);
+  const aim = goals.aim || aimOf(planOf(goals, lastKg()), goals.kcal);
   return [S.aims[aim], `${goals.kcal} ${S.kcal}`].filter(Boolean).join(" · ");
 }
 
-function openGoals(fresh = false) {
+/** change — открыли, чтобы пересчитать цель: по свежим записям ({}) или по оценке ИИ ({ factor }). */
+function openGoals(change = null) {
   dismissUndo();
   if (!synced) { toast(S.goalWait); return; } // иначе пустая форма затёрла бы сохранённую цель
-  const known = knownUse();
-  openGoalSheet({ goals, known, kg: lastKg(), fresh, onClose: render, save: (value, kg) => {
+  watchSessions();
+  const kg = lastKg(), aim = goals.aim || (change && aimOf(planOf(goals, kg), goals.kcal)) || "";
+  goalSheet = openGoalSheet({ goals: { ...goals, aim, ...change }, planOf, kg, fresh: !!change, advise: canCount() ? advise : null, onClose: () => { goalSheet = null; render(); }, save: (value, kg) => {
     goals = readGoals(value);
     saveDoc("meta", { id: GOALS_ID, ...goals }).catch(err => console.error("save goals", err));
     if (kg && bodyKnown) { logBodyweight(kg); weights = state.bodyweightLog; }
   } });
-  if (known.use) lsSetUser(owner, PLAN_SEEN, String(Date.now()));
+  if (knownUse().use) lsSetUser(owner, PLAN_SEEN, String(Date.now()));
 }
 
 /* ---------- Вес тела ---------- */

@@ -671,7 +671,8 @@ export function seedGenericFullbodyProgram() {
 /** Документ «Еды» в проверенном виде: приём пищи или цель на день; null — документ не оттуда. */
 const readFood = doc => (doc?.id === GOALS_ID
   ? { id: GOALS_ID, ...Object.fromEntries(NUTRIENTS.map(k => [k, Number(doc[k]) || 0])), aim: String(doc.aim || ""), at: Number(doc.at) || 0,
-    ...(doc.height ? { sex: String(doc.sex || ""), height: Number(doc.height) || 0, born: Number(doc.born) || 0 } : {}) } : readMeal(doc));
+    ...(doc.height ? { sex: String(doc.sex || ""), height: Number(doc.height) || 0, born: Number(doc.born) || 0 } : {}),
+    ...(doc.day ? { day: String(doc.day) } : {}), ...(doc.factor ? { factor: Number(doc.factor) || 0 } : {}) } : readMeal(doc));
 
 export function exportData() {
   return JSON.stringify({

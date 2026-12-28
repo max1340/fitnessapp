@@ -8,8 +8,8 @@ import { foodStrings } from "./foodStrings.js";
 
 const PLOT = 132; // высота столбцов, px
 
-/** data() → { meals, weights, goals }; openDay(t) показывает день на главном экране. */
-export function openWeek(data, openDay) {
+/** data() → { meals, weights, goals }; openDay(t) показывает день на главном экране; advise — разбор с ИИ, null — нечем. */
+export function openWeek(data, openDay, advise) {
   const S = foodStrings(), lang = getLang();
   let start = weekStart(Date.now()), sessions = [];
   const box = h("div", { class: "stack" });
@@ -45,7 +45,8 @@ export function openWeek(data, openDay) {
         fact(S.weightLabel, weight ? fmtWeight(weight.kg) : "–",
           change === null ? "" : Math.abs(change) < 0.05 ? S.weightSame : S.weightChange(`${change > 0 ? "+" : "−"}${fmtWeight(Math.abs(change))}`)),
         fact(S.workouts, String(week.workouts), week.minutes ? S.minutes(week.minutes) : "")),
-      h("p", { class: "fd-note" }, S.weekNote));
+      h("p", { class: "fd-note" }, S.weekNote),
+      ...(advise ? [h("button", { class: "btn", type: "button", onclick: advise }, S.adviceWeek)] : []));
   }
 
   const off = watchCollection("sessions", docs => { sessions = docs; if (box.isConnected) paint(); }, e => console.warn("food week:", e));

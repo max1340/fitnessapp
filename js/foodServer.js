@@ -41,7 +41,7 @@ async function call(method, path, body, signal) {
   }
 }
 
-export const askServer = (request, signal) => call("POST", "/estimate", request, signal);
+export const askServer = (path, request, signal) => call("POST", path, request, signal);
 
 /** Есть ли чем считать без своего ключа. Пока сервер не ответил, считаем, что есть: ошибку покажет сам расчёт. */
 export const sharedReady = () => (access.admin || access.granted) && access.server?.ready !== false;

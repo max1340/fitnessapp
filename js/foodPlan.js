@@ -1,6 +1,6 @@
 // Подсказка цели: сколько калорий человек тратит. Без DOM и сети.
-// Сначала примерно, по росту, возрасту и весу; потом на самом деле, по записям: если вес стоит, съеденное равно расходу,
-// если меняется, разница видна по килограммам.
+// Сначала примерно, по росту, возрасту, весу, обычному дню и тренировкам; потом на самом деле, по записям: если вес стоит,
+// съеденное равно расходу, если меняется, разница видна по килограммам.
 import { NUTRIENTS, addDays, totals } from "./food.js";
 
 const DAY = 864e5, KCAL_IN_KG = 7700;
@@ -10,7 +10,13 @@ const MIN_SPAN = 13, MIN_DAYS = 10; // две недели между взвеш
 const NOISE = 0.5; // кг: на столько вес гуляет изо дня в день из-за воды
 const MAX_ERROR = 250; // ккал: точнее по домашним весам за эти сроки не выйдет, а с большей ошибкой подсказка вредна
 const LOWEST = 1200; // ниже этого цель не предлагаем
-const ACTIVITY = 1.45; // между сидячей жизнью и тренировками 3–5 раз в неделю; точнее покажут записи
+/** Во сколько раз расход за обычный день без тренировок больше, чем в покое. */
+const DAYS = { sit: 1.3, walk: 1.5, work: 1.75 };
+export const DAY_IDS = Object.keys(DAYS);
+const MIDDLE = 1.45; // человек ещё не сказал, как проходит его день: среднее вместе с тренировками
+const LEAST = 1.1, MOST = 2.4; // меньше и больше не бывает даже у лежачих и у спортсменов
+const TRAINING = 4; // ккал на кг веса за час силовой, сверх обычных дел
+const USUAL = 45, LONGEST = 180; // мин: длительность неизвестна или тренировку забыли закончить
 const STILL = 0.05; // кг в неделю: меньше — вес держится
 
 /** Доля веса тела в неделю. */
@@ -21,11 +27,13 @@ export const SEXES = ["m", "f"];
 const round50 = n => Math.round(n / 50) * 50;
 const dayOf = t => new Date(t).setHours(0, 0, 0, 0);
 
-/** Цель из базы в проверенном виде. aim — выбранная подсказка, пусто — калории вписаны руками; born — год рождения. */
+/** Цель из базы в проверенном виде. aim — выбранная подсказка, пусто — калории вписаны руками; born — год рождения;
+    day — обычный день; factor — во сколько раз расход больше, чем в покое, по сверке с ИИ (0 — не сверяли). */
 export function readGoals(doc) {
   const born = Number(doc?.born), height = Number(doc?.height);
   return { ...Object.fromEntries(NUTRIENTS.map(k => [k, Number(doc?.[k]) || 0])), aim: AIM_IDS.includes(doc?.aim) ? doc.aim : "", at: Number(doc?.at) || 0,
-    sex: SEXES.includes(doc?.sex) ? doc.sex : "", height: isHeight(height) ? height : 0, born: isAdult(born) ? born : 0 };
+    sex: SEXES.includes(doc?.sex) ? doc.sex : "", height: isHeight(height) ? height : 0, born: isAdult(born) ? born : 0,
+    day: DAY_IDS.includes(doc?.day) ? doc.day : "", factor: doc?.factor >= LEAST && doc.factor <= MOST ? Number(doc.factor) : 0 };
 }
 
 export const ageOf = (born, now = Date.now()) => (born ? new Date(now).getFullYear() - born : 0);
@@ -34,11 +42,30 @@ export const isAdult = (born, now) => ageOf(born, now) >= 18 && ageOf(born, now)
 /** Вес уже ниже нормы (индекс массы тела меньше 18,5): худеть не предлагаем. */
 export const isLight = (height, kg) => isHeight(height) && kg > 0 && kg / (height / 100) ** 2 < 18.5;
 
-/** Примерный расход, пока записей мало: формула Миффлина — Сан-Жеора. Чего-то не хватает — {}. */
-export function roughUse({ sex, height, born }, kg, now) {
+/** Сколько минут в день человек тренируется в среднем за четыре недели. Начал недавно — делим на прошедшие дни, но не меньше чем на две недели. */
+export function trainingMinutes(sessions, now) {
+  const done = sessions.filter(s => s?.status === "done" && s.startedAt <= now);
+  const first = done.reduce((t, s) => Math.min(t, s.startedAt), now), days = Math.min(28, Math.max(14, (now - first) / DAY));
+  return done.filter(s => s.startedAt > now - days * DAY - 1)
+    .reduce((sum, { durationMin: m }) => sum + (m > 0 && m <= LONGEST ? Number(m) : USUAL), 0) / days;
+}
+
+/**
+ * Примерный расход, пока записей мало: формула Миффлина — Сан-Жеора и то, как проходит день. Чего-то не хватает — {}.
+ * rest — расход в покое, training — сколько из use уходит на тренировки, rough — на чём держится оценка: "ai" | "day" | "middle".
+ */
+export function roughUse({ sex, height, born, day, factor }, kg, now, minutes = 0) {
   if (!SEXES.includes(sex) || !isHeight(height) || !isAdult(born, now) || !(kg > 0)) return {};
-  const base = 10 * kg + 6.25 * height - 5 * ageOf(born, now) + (sex === "m" ? 5 : -161);
-  return { use: Math.max(LOWEST, round50(base * ACTIVITY)), kg, rough: true };
+  const rest = 10 * kg + 6.25 * height - 5 * ageOf(born, now) + (sex === "m" ? 5 : -161);
+  const training = factor || !DAYS[day] ? 0 : kg * TRAINING * minutes / 60;
+  const use = Math.max(LOWEST, round50(Math.min(rest * (factor || DAYS[day] || MIDDLE) + training, rest * MOST)));
+  return { use, kg, rest, training: Math.round(training / 10) * 10, rough: factor ? "ai" : DAYS[day] ? "day" : "middle" };
+}
+
+/** Оценка ИИ → factor. Ответ за пределами возможного не берём: 0. */
+export function factorOf(use, { rest }) {
+  const factor = Math.round(use / rest * 1000) / 1000;
+  return factor >= LEAST && factor <= MOST ? factor : 0;
 }
 
 /** Съеденное по дням до сегодняшнего, без пропусков длиннее GAP: [[день, ккал]], старые впереди. */

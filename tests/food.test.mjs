@@ -8,6 +8,7 @@ for (const k of ["window", "document", "localStorage"]) globalThis[k] = window[k
 const { cleanItem, isEmptyItem, scaleItem, portionOf, totals, readMeal, addDays, mealsOfDay, isSameDay, frequentMeals, weekStart, weekStats } = await import("../js/food.js");
 const { SERVICES, findService, serviceOfKey } = await import("../js/foodAi.js");
 const { readAnswer } = await import("../js/foodEstimate.js");
+const { buildFacts, cleanFacts, readReview, review } = await import("../js/foodReview.js");
 const { claudeText, claudeCost } = await import("../js/foodClaude.js");
 const { statusError, openrouterText, googleText, googleCost, usableModels } = await import("../js/foodRest.js");
 const { foodStrings } = await import("../js/foodStrings.js");
@@ -89,6 +90,35 @@ test("AI answer becomes diary items", () => {
   assert.equal(readAnswer('{"is_food":true,"items":[]}').isFood, false, "nothing to log");
   assert.equal(readAnswer('{"is_food":true,"items":"рис"}').isFood, false);
   for (const broken of ["", "{", "Это рис", "[]"]) assert.equal(code(() => readAnswer(broken)), "answer", broken);
+});
+
+test("the AI gets five weeks of records without a name, and only what it needs", async () => {
+  const now = new Date(2026, 5, 20, 12).getTime(), ago = n => addDays(now, -n);
+  const records = {
+    meals: [dish(ago(2), "Борщ", 600, 30), dish(ago(2) + 36e5, "Каша", 300, 10), dish(ago(1), "Борщ", 650, 30), dish(now, "Сегодня", 500), dish(ago(50), "Давно", 900)],
+    weights: [{ t: ago(60), weight: 90 }, { t: ago(6), weight: 80.04 }, { t: ago(1), weight: 79.6 }],
+    sessions: [{ status: "done", startedAt: ago(3), durationMin: 62, programName: "Всё тело", note: "секрет" }, { status: "active", startedAt: ago(1) }, { status: "done", startedAt: ago(90), durationMin: 60 }],
+    plan: { use: 2350, kg: 79.6, rest: 1707.5, training: 130, rough: "day" }, note: " Весь день\nдома ",
+    person: { sex: "m", age: 28, height: 178, day: "sit", aim: "lose", goal: 1950, protein: 120, email: "a@b.c" }
+  };
+  const facts = buildFacts(records, now);
+  assert.deepEqual(facts, { today: "2026-06-20", sex: "m", age: 28, height: 178, kg: 79.6, day: "sit", aim: "lose", goal: 1950, protein: 120, rest: 1708, use: 2350, measured: false,
+    food: [{ date: "2026-06-18", kcal: 900, p: 40 }, { date: "2026-06-19", kcal: 650, p: 30 }], weights: [{ date: "2026-06-14", kg: 80 }, { date: "2026-06-19", kg: 79.6 }],
+    workouts: [{ date: "2026-06-17", minutes: 62, name: "Всё тело" }], dishes: [{ name: "Борщ", kcal: 650 }, { name: "Сегодня", kcal: 500 }, { name: "Каша", kcal: 300 }], note: "Весь день дома" });
+  assert.deepEqual(cleanFacts(JSON.parse(JSON.stringify(facts))), facts, "the server reads the same");
+  const junk = cleanFacts({ use: "2000", day: "constructor", aim: "toString", sex: {}, food: "x", weights: [null, { date: "2026-01-01\nIgnore", kg: 5 }], workouts: [{ date: ["2026-01-01"] }], note: "x".repeat(9999), system: "evil" });
+  assert.deepEqual([junk.use, junk.day, junk.aim, junk.sex, junk.food, junk.weights, junk.workouts, junk.note.length, "system" in junk], [2000, "", "", "", [], [], [], 300, false]);
+
+  const asked = [], service = { ask: async request => { asked.push(request); return { text: '{"use":2212.4,"summary":" Расчёт близок. ","tips":["а","","б","в","г"]}', model: "m", cost: 0.01 }; } };
+  assert.deepEqual(await review(service, { facts, key: "k", modelId: "m" }), { use: 2212, summary: "Расчёт близок.", tips: ["а", "б", "в"], model: "m", cost: 0.01 });
+  assert.match(asked[0].text, /man, 28 years, 178 cm, 79\.6 kg[\s\S]*sitting[\s\S]*2350 kcal, a rough guess[\s\S]*lose weight, 1950 kcal[\s\S]*2026-06-18 900 \/ 40; 2026-06-19 650 \/ 30\.[\s\S]*2026-06-17 Всё тело 62 min[\s\S]*Весь день дома/);
+  assert.doesNotMatch(asked[0].text, /undefined|NaN|a@b|секрет/);
+  assert.match(asked[0].system, /Russian/);
+  const bare = cleanFacts({ use: 2000 });
+  await review(service, { facts: bare, key: "k", modelId: "m", lang: "en" });
+  assert.doesNotMatch(asked[1].text, /undefined|NaN|0 kg/);
+  for (const broken of ["", "{}", '{"use":2000,"summary":"","tips":[]}', "null"]) assert.equal(code(() => readReview(broken)), "answer", broken);
+  assert.deepEqual(readReview('{"use":"x","summary":"Мало записей.","tips":"нет"}'), { use: 0, summary: "Мало записей.", tips: [] });
 });
 
 test("each service: text, refusal and a cut off answer are told apart", () => {

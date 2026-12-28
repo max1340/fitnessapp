@@ -1,7 +1,7 @@
 // Чем считать: общим ключом через сервер или своим ключом, который лежит на этом устройстве.
 import { getSpaceUser, lsGetUser, lsSetUser } from "./db.js";
 import { FoodAiError } from "./food.js";
-import { findService, estimateMeal } from "./foodAi.js";
+import { findService, estimateMeal, reviewRecords } from "./foodAi.js";
 import { accessSettled, askServer, foodOpen, sharedReady } from "./foodServer.js";
 
 // Ключ и модель запоминаются отдельно для каждого сервиса.
@@ -30,10 +30,19 @@ export function saveOwn(service, key, modelId) {
 export const usesShared = () => sharedReady() && !(get("source") === "own" && ownKey());
 export const canCount = () => foodOpen() && (usesShared() || !!ownKey());
 
-export async function calculate({ run, base64, hint, items, lang, signal }) {
+/** shared() спрашивает сервер, own(ключ) — сам сервис ИИ. */
+async function withKey(shared, own) {
   await accessSettled();
   if (!canCount()) throw new FoodAiError("nokey");
-  if (usesShared()) return askServer({ run, photo: base64, hint, items, lang }, signal);
+  if (usesShared()) return shared();
   const service = ownService();
-  return estimateMeal({ serviceId: service.id, key: ownKey(service), modelId: ownModel(service), base64, hint, items, lang, signal });
+  return own({ serviceId: service.id, key: ownKey(service), modelId: ownModel(service) });
 }
+
+/** run — номер вопроса: повтор с тем же номером сервер второй раз не оплачивает. */
+export const calculate = ({ run, base64, hint, items, lang, signal }) => withKey(
+  () => askServer("/estimate", { run, photo: base64, hint, items, lang }, signal),
+  key => estimateMeal({ ...key, base64, hint, items, lang, signal }));
+
+/** Сверка записей с ИИ, facts — из foodReview.js. */
+export const checkRecords = ({ run, facts, lang }) => withKey(() => askServer("/review", { run, facts, lang }), key => reviewRecords({ ...key, facts, lang }));

@@ -1,11 +1,12 @@
 // Сервер общего ключа ИИ для страницы «Еда» (Cloudflare Workers). Ключ лежит только здесь и никогда не уходит
-// в ответах: телефоны присылают фото, сервер сам обращается к ИИ и возвращает калории.
+// в ответах: телефоны присылают фото или записи для сверки, сервер сам обращается к ИИ и возвращает его ответ.
 //
 // Кто обращается, решает Firebase: сервер читает admins/{uid} и foodAccess/{uid} с токеном самого человека.
 // База проверяет подпись токена и отдаёт только собственную строку владельца токена, поэтому чужой uid не подставить.
 import { cleanItem, isEmptyItem, FoodAiError } from "../js/food.js";
 import { openrouter, google } from "../js/foodRest.js";
 import { assertKey, estimate } from "../js/foodEstimate.js";
+import { cleanFacts, review } from "../js/foodReview.js";
 
 const SERVICES = { openrouter, google };
 const MAX_BODY = 3e6; // фото 1280 px занимает до 0,5 МБ
@@ -48,17 +49,30 @@ async function saveKey(body, vault) {
   await vault({ action: "save", config: { service: body.service, key, model, limit } });
 }
 
-async function calculate(body, who, vault, ctx) {
+/** Что умеет общий ключ: проверенные данные → вопрос к ИИ или null, если данные не годятся. */
+const QUESTIONS = {
+  "/estimate"(body) {
+    const base64 = String(body.photo || ""), hint = String(body.hint || "").trim().slice(0, 300);
+    const items = (Array.isArray(body.items) ? body.items : []).slice(0, 40).map(cleanItem).filter(it => !isEmptyItem(it));
+    if ((!base64 && !hint) || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) return null;
+    return (service, request) => estimate(service, { ...request, base64, hint, items });
+  },
+  "/review"(body) {
+    const facts = cleanFacts(body.facts);
+    return facts.use ? (service, request) => review(service, { ...request, facts }) : null;
+  }
+};
+
+async function askAi(path, body, who, vault, ctx) {
   const config = await vault({ action: "config" });
   if (!config) throw new FoodAiError("noshared");
-  const base64 = String(body.photo || ""), hint = String(body.hint || "").trim().slice(0, 300), run = String(body.run || "").slice(0, 80);
-  const items = (Array.isArray(body.items) ? body.items : []).slice(0, 40).map(cleanItem).filter(it => !isEmptyItem(it));
-  if (!run || (!base64 && !hint) || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) throw new FoodAiError("body");
+  const run = String(body.run || "").slice(0, 80), ask = QUESTIONS[path](body);
+  if (!run || !ask) throw new FoodAiError("body");
 
   const started = await vault({ action: "begin", uid: who.uid, run, limit: config.limit });
   if (started.answer) return started.answer; // телефон не дождался ответа и спрашивает снова: второй раз не платим
   if (started.over) throw new FoodAiError("daily");
-  const work = estimate(SERVICES[config.service], { key: config.key, modelId: config.model, base64, hint, items, lang: body.lang === "en" ? "en" : "ru" })
+  const work = ask(SERVICES[config.service], { key: config.key, modelId: config.model, lang: body.lang === "en" ? "en" : "ru" })
     .then(async answer => { await vault({ action: "finish", uid: who.uid, run, answer }); return answer; },
       async e => { if (e.cost) await vault({ action: "spend", uid: who.uid, cost: e.cost }); throw e; });
   ctx.waitUntil(work.catch(() => {})); // человек убрал телефон — расчёт всё равно доводим до конца
@@ -69,9 +83,9 @@ async function answer(request, env, ctx) {
   const vault = async message => (await env.VAULT.get(env.VAULT.idFromName("main")).fetch("https://vault/", { method: "POST", body: JSON.stringify(message) })).json();
   const who = await identify(request, env);
   if (!who.allowed) throw new FoodAiError("access");
-  const route = `${request.method} ${new URL(request.url).pathname}`;
+  const { pathname } = new URL(request.url), route = `${request.method} ${pathname}`;
   try {
-    if (route === "POST /estimate") return await calculate(await readBody(request), who, vault, ctx);
+    if (request.method === "POST" && Object.hasOwn(QUESTIONS, pathname)) return await askAi(pathname, await readBody(request), who, vault, ctx);
     if (route === "GET /usage") {
       if (!who.admin) throw new FoodAiError("access");
       return await vault({ action: "usage" });

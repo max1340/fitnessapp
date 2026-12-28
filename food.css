@@ -149,6 +149,14 @@ button.fd-row:focus-visible { outline: 2px solid var(--fg); outline-offset: -3px
 .fd-plan p { margin-top: 6px; }
 .fd-plan .fd-note { padding: 0; }
 .fd-form > .fd-more { margin-top: -12px; }
+.fd-advise { align-self: center; min-height: 44px !important; margin-top: -8px; padding-inline: 20px; }
+.fd-day { flex-wrap: wrap; padding-block: 12px; }
+.fd-day .grow { flex: 1 0 100% !important; }
+.fd-day .fd-seg { flex: 1 0 100%; }
+.fd-day .fd-seg button { flex: 1 0 auto; padding: 0 10px; }
+p.fd-row { padding-block: 14px; }
+.fd-row textarea { min-height: 84px; padding: 6px 0; border: 0; border-radius: 0; background: none; }
+.fd-row textarea:focus { outline: none; box-shadow: none; }
 
 /* ---------- Итоги недели ---------- */
 .fd-week-chart { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px; }
@@ -209,6 +217,7 @@ button.fd-row:focus-visible { outline: 2px solid var(--fg); outline-offset: -3px
 @media (min-width: 980px) { .view.ad-view:not(.enter) > .stack { display: flex; } } /* styles.css делит такие блоки на две колонки */
 @media (max-width: 350px) {
   .fd-aims button { font-size: 14px; }
+  .fd-day .fd-seg button { padding: 0 5px; font-size: 13px; }
   .fd-kcal.has-goal { width: 200px; height: 200px; }
   .fd-macro strong { font-size: 17px; }
 }

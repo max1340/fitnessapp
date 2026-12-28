@@ -3,6 +3,7 @@
 import { openrouter, google } from "./foodRest.js";
 import { claude } from "./foodClaude.js";
 import { assertKey, estimate } from "./foodEstimate.js";
+import { review } from "./foodReview.js";
 
 /**
  * Сервис: { id, name, keysPage, sample, keyPattern, models: [{ id, name, price }], loadModels?, check(key, modelId), ask(…) }.
@@ -20,3 +21,4 @@ export async function checkKey(serviceId, key, modelId) {
 }
 
 export const estimateMeal = ({ serviceId, ...request }) => estimate(findService(serviceId), request);
+export const reviewRecords = ({ serviceId, ...request }) => review(findService(serviceId), request);

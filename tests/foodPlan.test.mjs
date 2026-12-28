@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addDays } from "../js/food.js";
-import { aimKcal, aimOf, energyUse, isLight, planNews, readGoals, roughUse, weeklyChange } from "../js/foodPlan.js";
+import { aimKcal, aimOf, energyUse, isLight, factorOf, planNews, readGoals, roughUse, trainingMinutes, weeklyChange } from "../js/foodPlan.js";
 
 const now = new Date(2026, 3, 20, 15).getTime(); // в этот отрезок попадает перевод часов
 const day = ago => addDays(new Date(2026, 3, 20, 0).getTime(), -ago);
@@ -56,8 +56,8 @@ test("a mistyped weight gives no advice instead of a wrong one", () => {
 
 test("a rough use from height, age and weight, for adults only", () => {
   const he = { sex: "m", height: 178, born: 1998 }, she = { sex: "f", height: 165, born: 1991 }; // в 2026 году 28 и 35 лет
-  assert.deepEqual(roughUse(he, 73, now), { use: 2500, kg: 73, rough: true }); // (730 + 1112,5 − 140 + 5) × 1,45 = 2475
-  assert.deepEqual(roughUse(she, 60, now), { use: 1900, kg: 60, rough: true }); // (600 + 1031,25 − 175 − 161) × 1,45 = 1878
+  assert.deepEqual(roughUse(he, 73, now), { use: 2500, kg: 73, rest: 1707.5, training: 0, rough: "middle" }); // (730 + 1112,5 − 140 + 5) × 1,45 = 2475
+  assert.deepEqual(roughUse(she, 60, now), { use: 1900, kg: 60, rest: 1295.25, training: 0, rough: "middle" }); // (600 + 1031,25 − 175 − 161) × 1,45 = 1878
   assert.equal(aimKcal(roughUse(he, 73, now), "lose"), 2100);
   assert.equal(roughUse({ sex: "f", height: 140, born: 1936 }, 38, now).use, 1200, "never below 1200");
   for (const [body, kg] of [[{}, 73], [{ ...he, sex: "" }, 73], [{ ...he, height: 17 }, 73], [{ ...he, born: 0 }, 73], [{ ...he, born: 2010 }, 73], [he, 0]])
@@ -65,14 +65,38 @@ test("a rough use from height, age and weight, for adults only", () => {
   assert.deepEqual([isLight(178, 58), isLight(178, 59), isLight(0, 40)], [true, false, false]);
 });
 
+test("the rough use follows the usual day and the logged workouts", () => {
+  const he = { sex: "m", height: 178, born: 1998 }, use = (extra, minutes) => { const { use, training, rough } = roughUse({ ...he, ...extra }, 73, now, minutes); return [use, training, rough]; };
+  assert.deepEqual(use({ day: "sit" }, 0), [2200, 0, "day"]); // весь день на диване: 1707,5 × 1,3 = 2220
+  assert.deepEqual(use({ day: "sit" }, 180 / 7), [2350, 130, "day"], "three hours of training a week");
+  assert.deepEqual(use({ day: "walk" }, 0), [2550, 0, "day"]);
+  assert.deepEqual(use({ day: "work" }, 0), [3000, 0, "day"]);
+  assert.deepEqual(use({}, 60), [2500, 0, "middle"], "the average already includes workouts");
+  assert.deepEqual(use({ day: "sit", factor: 1.4 }, 60), [2400, 0, "ai"], "so does the estimate of the AI");
+  assert.deepEqual(use({ day: "work" }, 1000), [4100, 4870, "day"], "never more than people can use");
+  const rest = { rest: 1707.5 };
+  assert.deepEqual([2400, 1500, 9000, 0].map(kcal => factorOf(kcal, rest)), [1.406, 0, 0, 0]);
+  assert.equal(factorOf(2400, {}), 0);
+});
+
+test("training time is averaged over four weeks", () => {
+  const done = (ago, durationMin) => ({ status: "done", startedAt: day(ago) + 18 * 36e5, durationMin }), near1 = (list, expected) => near(trainingMinutes(list, now), expected, 0.05);
+  assert.equal(trainingMinutes([], now), 0);
+  near1([done(40, 60), done(27, 60), done(20, 80), done(13, 70), done(2, 70)], 10); // 280 мин за 28 дней, старая не в счёт
+  near1([done(3, 70), done(1, 70)], 10); // начал три дня назад: делим хотя бы на две недели
+  near1([done(100, 60)], 0);
+  near1([done(50, 60), done(5, null), done(4, 900), done(3, 0)], 45 * 3 / 28); // длительность неизвестна или забыли закончить
+  near1([done(50, 60), { ...done(5, 60), status: "active" }, null], 0);
+});
+
 test("the direction is read from the calories, and a saved goal is checked", () => {
   const plan = { use: 2600, kg: 80 };
   assert.deepEqual([2150, 2560, 2600, 2700, 0].map(kcal => aimOf(plan, kcal)), ["lose", "keep", "keep", "gain", ""]);
   assert.equal(aimOf({}, 2000), "");
-  const empty = { kcal: 0, p: 0, f: 0, c: 0, aim: "", at: 0, sex: "", height: 0, born: 0 };
+  const empty = { kcal: 0, p: 0, f: 0, c: 0, aim: "", at: 0, sex: "", height: 0, born: 0, day: "", factor: 0 };
   assert.deepEqual(readGoals(), empty);
-  assert.deepEqual(readGoals({ id: "foodGoals", kcal: "2000", aim: "fly", sex: "x", height: 17, born: 5, at: null }), { ...empty, kcal: 2000 });
-  const full = { kcal: 2100, p: 120, f: 0, c: 0, aim: "lose", at: 5, sex: "m", height: 178, born: 1998 };
+  assert.deepEqual(readGoals({ id: "foodGoals", kcal: "2000", aim: "fly", sex: "x", height: 17, born: 5, at: null, day: "constructor", factor: 9 }), { ...empty, kcal: 2000 });
+  const full = { kcal: 2100, p: 120, f: 0, c: 0, aim: "lose", at: 5, sex: "m", height: 178, born: 1998, day: "walk", factor: 1.52 };
   assert.deepEqual(readGoals({ id: "foodGoals", ...full }), full);
 });
 

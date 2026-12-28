@@ -45,10 +45,19 @@ const RU = {
   goalTitle: "Цель", aims: { lose: "Похудеть", keep: "Держать вес", gain: "Набрать" }, kcalPerDay: "ккал в день", goalWait: "Цель ещё загружается. Попробуйте, когда появится сеть.",
   goalStart: "Выберите цель, и я посчитаю, сколько калорий съедать в день.", goalAsk: "Заполните строки ниже, и я посчитаю калории.",
   goalLight: "Ваш вес уже ниже нормы, поэтому худеть не предлагаю.", goalMinor: "Расчёт подходит только взрослым. Калории можно вписать вручную.",
-  forecast: { lose: w => `Вес будет снижаться примерно на ${w} в неделю.`, keep: () => "Вес будет держаться.", gain: w => `Вес будет расти примерно на ${w} в неделю.` },
-  planUse: kcal => `Вы тратите около ${kcal} ккал в день.`, planRough: kcal => `Вы тратите примерно ${kcal} ккал в день. Записывайте еду и дважды в неделю вес, и расчёт станет точнее.`,
-  aboutTitle: "О вас", sex: "Пол", sexes: { m: "Мужской", f: "Женский" }, height: "Рост", cm: "см", age: "Возраст", years: n => plural(n, "год", "года", "лет"),
+  forecast: { lose: w => `Вес должен снижаться примерно на ${w} в неделю.`, keep: () => "Вес должен держаться.", gain: w => `Вес должен расти примерно на ${w} в неделю.` },
+  planUse: kcal => `Вы тратите около ${kcal} ккал в день.`,
+  planRough: {
+    middle: kcal => `Беру средний расход, ${kcal} ккал в день. Укажите ниже, как проходит ваш день, и расчёт станет точнее.`,
+    day: (kcal, training) => `По грубой оценке вы тратите ${kcal} ккал в день${training ? `, из них ${training} на тренировки` : ""}. Через 2–3 недели записей еды и веса она станет точнее.`,
+    ai: kcal => `По оценке ИИ вы тратите ${kcal} ккал в день. Через 2–3 недели записей еды и веса она станет точнее.`
+  },
+  aboutTitle: "О вас", day: "Обычный день", dayHint: "Тренировки посчитаю отдельно", days: { sit: "Сижу", walk: "На ногах", work: "Тяжёлый труд" }, sex: "Пол", sexes: { m: "Мужской", f: "Женский" }, height: "Рост", cm: "см", age: "Возраст", years: n => plural(n, "год", "года", "лет"),
   planFirst: "Цель по вашим записям", planFirstSub: "Сколько калорий вам нужно на самом деле", planUpdate: "Уточнить цель", planUpdateSub: "По последним записям",
+  adviceTitle: "Сверка с ИИ", adviceGoal: "Сверить с ИИ", adviceWeek: "Разобрать с ИИ", adviceLabel: "Как проходит ваш обычный день?", advicePlaceholder: "Например: весь день дома, дважды в неделю тяжёлая тренировка, по выходным много хожу",
+  adviceHint: "ИИ посмотрит записи о еде, весе и тренировках за пять недель.", adviceAsk: "Сверить", adviceBusy: "Смотрю записи…", adviceReady: "ИИ сверил ваши записи",
+  usePerDay: "ккал вы тратите в день", adviceTips: "Что попробовать", adviceApply: "Пересчитать цель", adviceAgain: "Спросить ещё раз",
+  adviceErrors: { refusal: "ИИ отказался отвечать. Опишите свой день иначе.", daily: "На сегодня запросы к ИИ закончились. Попробуйте завтра." },
   logWeight: "Записать вес", weightToday: "Вес сегодня", weightWait: "Вес ещё загружается. Попробуйте, когда появится сеть.",
   weekTitle: "Итоги недели", prevWeek: "Предыдущая неделя", nextWeek: "Следующая неделя", weekKcal: "Калории по дням", goalLine: n => `цель ${n}`, noRecords: "нет записей",
   meanKcal: "Калории в среднем", meanProtein: "Белки в среднем", goalNote: v => `цель ${v}`, weightLabel: "Вес тела", weightSame: "без изменений", weightChange: v => `${v} за неделю`,
@@ -82,9 +91,9 @@ const RU = {
   },
   keyLink: "Получить ключ", keyPrivacy: "Ключ хранится только на этом устройстве.",
   photoPrivacy: {
-    openrouter: "Фото отправляются в OpenRouter и компании, чью модель вы выбрали.",
-    google: "Фото отправляются в Google. На бесплатном тарифе запросы ничего не стоят, но Google использует их для улучшения своих продуктов.",
-    claude: "Фото отправляются в Anthropic."
+    openrouter: "Фото и записи для сверки отправляются в OpenRouter и компании, чью модель вы выбрали.",
+    google: "Фото и записи для сверки отправляются в Google. На бесплатном тарифе запросы ничего не стоят, но Google использует их для улучшения своих продуктов.",
+    claude: "Фото и записи для сверки отправляются в Anthropic."
   },
   modelLabel: "Модель", modelsTop: "Для начала", modelsAll: "Все модели, которые видят фото",
   modelHint: "Цена в долларах за миллион токенов: запрос / ответ.",
@@ -156,10 +165,19 @@ const EN = {
   goalTitle: "Goal", aims: { lose: "Lose weight", keep: "Maintain", gain: "Gain" }, kcalPerDay: "kcal a day", goalWait: "Your goal is still loading. Try again once you are online.",
   goalStart: "Choose a goal to see how many calories to eat a day.", goalAsk: "Fill in the rows below to see your calories.",
   goalLight: "Your weight is already below the healthy range, so losing more is not offered.", goalMinor: "This estimate is for adults only. You can add the calories by hand.",
-  forecast: { lose: w => `You will lose about ${w} a week.`, keep: () => "Your weight will hold.", gain: w => `You will gain about ${w} a week.` },
-  planUse: kcal => `You use about ${kcal} kcal a day.`, planRough: kcal => `You use roughly ${kcal} kcal a day. Log your food, and your weight twice a week, to make this more precise.`,
-  aboutTitle: "About you", sex: "Sex", sexes: { m: "Male", f: "Female" }, height: "Height", cm: "cm", age: "Age", years: n => (n === 1 ? "year" : "years"),
+  forecast: { lose: w => `You should lose about ${w} a week.`, keep: () => "Your weight should hold.", gain: w => `You should gain about ${w} a week.` },
+  planUse: kcal => `You use about ${kcal} kcal a day.`,
+  planRough: {
+    middle: kcal => `This assumes an average use of ${kcal} kcal a day. Say below what your day is like to make it more precise.`,
+    day: (kcal, training) => `At a rough guess you use ${kcal} kcal a day${training ? `, ${training} of them in workouts` : ""}. After 2–3 weeks of logged food and weight it becomes more precise.`,
+    ai: kcal => `The AI estimates that you use ${kcal} kcal a day. After 2–3 weeks of logged food and weight it becomes more precise.`
+  },
+  aboutTitle: "About you", day: "Usual day", dayHint: "Workouts are counted separately", days: { sit: "Sitting", walk: "On my feet", work: "Heavy work" }, sex: "Sex", sexes: { m: "Male", f: "Female" }, height: "Height", cm: "cm", age: "Age", years: n => (n === 1 ? "year" : "years"),
   planFirst: "A goal from your entries", planFirstSub: "How many calories you really need", planUpdate: "Adjust the goal", planUpdateSub: "Based on your latest entries",
+  adviceTitle: "AI check", adviceGoal: "Check with AI", adviceWeek: "Review with AI", adviceLabel: "What is your usual day like?", advicePlaceholder: "For example: at home all day, two hard workouts a week, long walks at weekends",
+  adviceHint: "The AI looks at your food, weight and workouts of the last five weeks.", adviceAsk: "Check", adviceBusy: "Looking at your entries…", adviceReady: "The AI has checked your entries",
+  usePerDay: "kcal you use a day", adviceTips: "What to try", adviceApply: "Recalculate the goal", adviceAgain: "Ask again",
+  adviceErrors: { refusal: "The AI declined to answer. Describe your day differently.", daily: "No AI requests left for today. Try again tomorrow." },
   logWeight: "Log weight", weightToday: "Weight today", weightWait: "Your weight is still loading. Try again once you are online.",
   weekTitle: "Week summary", prevWeek: "Previous week", nextWeek: "Next week", weekKcal: "Calories by day", goalLine: n => `goal ${n}`, noRecords: "nothing logged",
   meanKcal: "Average calories", meanProtein: "Average protein", goalNote: v => `goal ${v}`, weightLabel: "Body weight", weightSame: "no change", weightChange: v => `${v} this week`,
@@ -193,9 +211,9 @@ const EN = {
   },
   keyLink: "Get a key", keyPrivacy: "The key stays on this device only.",
   photoPrivacy: {
-    openrouter: "Photos are sent to OpenRouter and to the company whose model you pick.",
-    google: "Photos are sent to Google. On the free tier requests cost nothing, but Google uses them to improve its products.",
-    claude: "Photos are sent to Anthropic."
+    openrouter: "Photos and the entries you check are sent to OpenRouter and to the company whose model you pick.",
+    google: "Photos and the entries you check are sent to Google. On the free tier requests cost nothing, but Google uses them to improve its products.",
+    claude: "Photos and the entries you check are sent to Anthropic."
   },
   modelLabel: "Model", modelsTop: "To start with", modelsAll: "All models that can see photos",
   modelHint: "Dollars per million tokens: request / answer.",
