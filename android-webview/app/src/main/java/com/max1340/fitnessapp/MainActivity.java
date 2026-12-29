@@ -33,6 +33,9 @@ public class MainActivity extends Activity {
     private static final String HOST = "fitnessapp-8wn7.onrender.com";
     private static final String SITE = "https://" + HOST;
     private static final String SNAP = "com.max1340.fitnessapp.SNAP"; // long press on the icon: res/xml/shortcuts.xml
+    private static final String START = "com.max1340.fitnessapp.START";
+    private static final String WEIGHT = "com.max1340.fitnessapp.WEIGHT";
+    private static final String FOOD = "com.max1340.fitnessapp.FOOD";
     private static final int GALLERY = 1, CAMERA = 2, SNAP_CAMERA = 3;
 
     private WebView webView;
@@ -112,17 +115,28 @@ public class MainActivity extends Activity {
 
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
-        } else if (isSnap(getIntent())) {
-            webView.loadUrl(SITE + "/food.html"); // stays here if the person cancels the camera
-            snap();
         } else {
-            webView.loadUrl(SITE);
+            String action = action(getIntent());
+            webView.loadUrl(SITE + page(action)); // after SNAP the page stays here if the person cancels the camera
+            if (SNAP.equals(action)) snap();
         }
     }
 
-    /** Reopening the app from the list of recent apps repeats the old intent: the camera is not wanted then. */
-    private static boolean isSnap(Intent intent) {
-        return SNAP.equals(intent.getAction()) && (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0;
+    /** Reopening the app from the list of recent apps repeats the old intent: the quick action is not wanted then. */
+    private static String action(Intent intent) {
+        boolean repeated = (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+        return repeated || intent.getAction() == null ? Intent.ACTION_MAIN : intent.getAction();
+    }
+
+    /** Only these pages: any app on the phone can start this activity. */
+    private static String page(String action) {
+        switch (action) {
+            case SNAP:
+            case FOOD: return "/food.html";
+            case START: return "/#/start";
+            case WEIGHT: return "/#/weight";
+            default: return "";
+        }
     }
 
     private void snap() {

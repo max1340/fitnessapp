@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Long press on the app icon. Android starts the app afresh (NEW_TASK | CLEAR_TASK) with this action. -->
+<!-- Long press on the app icon: the same actions in the same order as in manifest.webmanifest.
+     Android starts the app afresh (NEW_TASK | CLEAR_TASK) with the action. -->
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
         android:shortcutId="snap"
@@ -9,6 +10,39 @@
         android:shortcutLongLabel="@string/snap_food">
         <intent
             android:action="com.max1340.fitnessapp.SNAP"
+            android:targetPackage="com.max1340.fitnessapp"
+            android:targetClass="com.max1340.fitnessapp.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="start"
+        android:enabled="true"
+        android:icon="@drawable/ic_start"
+        android:shortcutShortLabel="@string/workout"
+        android:shortcutLongLabel="@string/start_workout">
+        <intent
+            android:action="com.max1340.fitnessapp.START"
+            android:targetPackage="com.max1340.fitnessapp"
+            android:targetClass="com.max1340.fitnessapp.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="weight"
+        android:enabled="true"
+        android:icon="@drawable/ic_weight"
+        android:shortcutShortLabel="@string/log_weight"
+        android:shortcutLongLabel="@string/log_weight">
+        <intent
+            android:action="com.max1340.fitnessapp.WEIGHT"
+            android:targetPackage="com.max1340.fitnessapp"
+            android:targetClass="com.max1340.fitnessapp.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="food"
+        android:enabled="true"
+        android:icon="@drawable/ic_food"
+        android:shortcutShortLabel="@string/food"
+        android:shortcutLongLabel="@string/food">
+        <intent
+            android:action="com.max1340.fitnessapp.FOOD"
             android:targetPackage="com.max1340.fitnessapp"
             android:targetClass="com.max1340.fitnessapp.MainActivity" />
     </shortcut>

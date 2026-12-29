@@ -9,6 +9,7 @@ import { isFirebaseConfigured } from "../firebase-config.js";
 import { initTimerBar, refreshTimerI18n, stopRest } from "./timer.js";
 import { t, getLang } from "./i18n.js";
 import { applyTheme, openSettings } from "./views/settings.js";
+import * as settingsView from "./views/settings.js";
 import { openAuthScreen } from "./views/auth.js";
 import { initPwa } from "./pwa.js";
 import * as workout from "./views/workout.js";
@@ -59,8 +60,28 @@ window.addEventListener("keydown", e => {
   }
 });
 
+/**
+ * Быстрые действия иконки (manifest.webmanifest, в APK — res/xml/shortcuts.xml) открывают #/start или #/weight.
+ * Действие ждёт данных: без прежних записей новый вес затёр бы журнал, а выбор программ был бы пуст.
+ */
+let quick = null, quickSheet = null;
+function takeQuick() {
+  const id = location.hash.replace(/^#\/?/, "");
+  if (id !== "start" && id !== "weight") return;
+  window.history.replaceState(null, "", "#/workout");
+  quick = id;
+}
+function runQuick() {
+  if (!quick || !current || !Object.values(state.loaded).every(Boolean)) return;
+  const id = quick;
+  quick = null;
+  quickSheet?.close(); // ярлык нажали ещё раз, а прежний лист не закрыли
+  quickSheet = id === "start" ? current.begin?.() : settingsView.openBodyweightSheet?.();
+}
+
 function route({ force = false } = {}) {
   if (!state.user) return;
+  takeQuick();
   const rawId = (location.hash.replace(/^#\/?/, "") || "workout");
 
   if (rawId === "settings") {
@@ -69,7 +90,7 @@ function route({ force = false } = {}) {
   }
   const id = (rawId === "settings" ? "workout" : rawId);
   const r = ROUTES.find(x => x.id === id) || ROUTES[0];
-  if (!force && r.id === currentId) return;
+  if (!force && r.id === currentId) { runQuick(); return; }
   const preserveScroll = force && r.id === currentId;
   const prevWinY = preserveScroll ? window.scrollY : 0;
   if (current && current.destroy) current.destroy({ preserveMode: preserveScroll });
@@ -97,6 +118,7 @@ function route({ force = false } = {}) {
     a.classList.toggle("active", on);
     if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
+  runQuick();
 }
 
 // Отпечаток данных, по которым нарисован экран. Ответ сервера, совпадающий с кэшем, не должен
@@ -323,6 +345,7 @@ export function openCommandPalette() {
 function showAuthFlow() {
   if (authOpen) return;
   authOpen = true;
+  takeQuick(); quick = null; // после входа — обычный экран
   stopRest();
   const splash = document.getElementById("splash");
   if (splash) {
@@ -430,6 +453,7 @@ async function boot() {
       if (!first && state.user) route({ force: true });
       return;
     }
+    if (!first) runQuick();
     if (!first && state.user && current && current.update) {
       const data = dataSignature();
       if (data === shownData) return;

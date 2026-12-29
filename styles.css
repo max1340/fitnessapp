@@ -294,6 +294,7 @@ input[type="checkbox"]:not(.ios-switch):checked::after { transform: rotate(-45de
   padding: 8px; border-top: 1px solid var(--line);
   max-height: 260px; overflow-y: auto;
 }
+.sheet .home-dd-list { gap: 8px; padding: 0; border: 0; max-height: none; }
 .home-dd-divider { height: 1px; background: var(--line); margin: 3px 4px; }
 .home-dd-item {
   width: 100%; background: var(--s1); border: 1px solid var(--line); border-radius: 10px;

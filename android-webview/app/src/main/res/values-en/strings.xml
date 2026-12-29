@@ -1,3 +1,7 @@
 <resources>
     <string name="snap_food">Snap food</string>
+    <string name="workout">Workout</string>
+    <string name="start_workout">Start workout</string>
+    <string name="log_weight">Log weight</string>
+    <string name="food">Food</string>
 </resources>

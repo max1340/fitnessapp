@@ -1,6 +1,6 @@
 // Проверки сборки целиком: офлайн-список, номера версий, старые браузеры, вход в «Итоги» из истории.
 import "fake-indexeddb/auto";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
@@ -34,6 +34,21 @@ test("pages and service worker carry the same release number", () => {
   const release = sw.match(/CACHE_VERSION = "v(\d+)"/)[1];
   for (const page of ["index.html", "desktop.html", "food.html", "admin.html"])
     assert.deepEqual([...new Set([...readFileSync(page, "utf8").matchAll(/\?v=(\d+)/g)].map(m => m[1]))], [release], page);
+});
+
+test("the icon offers the same quick actions in the web app and in the APK", () => {
+  const res = "android-webview/app/src/main/res/", read = f => readFileSync(res + f, "utf8");
+  const quick = JSON.parse(readFileSync("manifest.webmanifest", "utf8")).shortcuts;
+  const xml = read("xml/shortcuts.xml"), java = readFileSync("android-webview/app/src/main/java/com/max1340/fitnessapp/MainActivity.java", "utf8");
+  const all = (text, re) => [...text.matchAll(re)].map(m => m[1]);
+  const names = lang => Object.fromEntries([...read(lang + "/strings.xml").matchAll(/name="(\w+)">([^<]+)</g)].map(m => [m[1], m[2]]));
+  const long = all(xml, /LongLabel="@string\/(\w+)"/g), short = all(xml, /ShortLabel="@string\/(\w+)"/g);
+  assert.deepEqual(long.map(k => names("values")[k]), quick.map(q => q.name));
+  assert.deepEqual(short.map(k => names("values")[k]), quick.map(q => q.short_name));
+  assert.deepEqual([...long, ...short].filter(k => !names("values-en")[k]), []);
+  for (const icon of all(xml, /icon="@drawable\/(\w+)"/g)) assert.ok(existsSync(res + `drawable/${icon}.xml`), icon);
+  for (const q of quick) assert.ok(existsSync(q.icons[0].src), q.icons[0].src);
+  for (const action of all(xml, /action="([\w.]+)"/g)) assert.ok(java.includes(`"${action}"`), action);
 });
 
 test("no regular expression breaks older iPhones", () => {

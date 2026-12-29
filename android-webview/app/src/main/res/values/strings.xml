@@ -1,4 +1,8 @@
 <resources>
     <string name="app_name">Тренировки</string>
     <string name="snap_food">Снять еду</string>
+    <string name="workout">Тренировка</string>
+    <string name="start_workout">Начать тренировку</string>
+    <string name="log_weight">Записать вес</string>
+    <string name="food">Еда</string>
 </resources>

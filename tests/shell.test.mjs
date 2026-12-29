@@ -60,11 +60,11 @@ async function app(t, { sw = false } = {}) {
   t.after(() => context.close());
   await context.route(/fonts\.(googleapis|gstatic)\.com/, r => r.abort());
   const errors = [];
-  const open = async () => {
+  const open = async (hash = "") => {
     const page = await context.newPage();
     page.setDefaultTimeout(6000);
     page.on("pageerror", e => errors.push(e.message));
-    await page.goto(url);
+    await page.goto(url + hash);
     await page.locator("#nav a").first().waitFor();
     await page.locator("#splash").waitFor({ state: "detached" });
     return page;
@@ -344,6 +344,66 @@ test("leaving for another section from a sheet does not leave a dead Back step",
   assert.equal(await route(page), "#/programs");
   await back(page);
   assert.notEqual(await route(page), "#/programs");
+});
+
+/* ---------- Quick actions of the app icon ---------- */
+const shotDir = process.env.SHELL_SHOTS;
+const active = page => page.evaluate(() => import("/js/store.js").then(s => s.activeSession()?.programName ?? null));
+
+test("icon: start offers the programs and the chosen one begins", async t => {
+  const page = await (await app(t))("#/start");
+  await sheets(page).first().waitFor();
+  assert.equal(await route(page), "#/workout");
+  assert.deepEqual(await page.locator(".sheet .home-dd-item-title").allTextContents(), ["Push", "Свободная тренировка"]);
+  assert.equal(await active(page), null, "nothing starts by itself");
+  await settle(page);
+  if (shotDir) await page.screenshot({ path: shotDir + "/start.png" });
+  await back(page);
+  assert.equal(await sheets(page).count(), 0);
+  await page.evaluate(() => { location.hash = "#/history"; });
+  await settle(page);
+  await page.evaluate(() => { location.hash = "#/start"; }); // the installed app is already open
+  await page.locator(".sheet .home-dd-item").first().tap();
+  await page.locator(".set .done-btn").first().waitFor();
+  assert.equal(await active(page), "Push");
+  await page.evaluate(() => { location.hash = "#/start"; });
+  await settle(page);
+  assert.equal(await sheets(page).count(), 0, "a running workout is simply shown");
+  assert.equal(await page.locator(".set .done-btn").first().isVisible(), true);
+  await page.reload();
+  await page.locator(".set .done-btn").first().waitFor();
+  assert.equal(await sheets(page).count(), 0, "a reload does not repeat the action");
+});
+
+test("icon: weight waits for the records, then takes one number", async t => {
+  const open = await app(t);
+  const first = await open();
+  await first.evaluate(() => { localStorage.clear(); localStorage.setItem("test:delay", "4000"); }); // a new phone, a slow network
+  await first.close();
+  const page = await open("#/weight");
+  assert.equal(await sheets(page).count(), 0, "without earlier records the log would be overwritten");
+  await sheets(page).first().waitFor();
+  await page.evaluate(() => { location.hash = "#/weight"; });
+  await settle(page);
+  assert.equal(await sheets(page).count(), 1, "the same action twice keeps one sheet");
+  if (shotDir) await page.screenshot({ path: shotDir + "/weight.png" });
+  const field = page.locator(".sheet input");
+  await field.tap();
+  await page.keyboard.type("78,9");
+  await page.locator(".sheet .btn.primary").tap();
+  await settle(page);
+  assert.equal(await sheets(page).count(), 0);
+  assert.equal(await route(page), "#/workout");
+  const saved = () => page.evaluate(() => import("/js/store.js").then(s => s.state.bodyweightLog.map(x => x.weight)));
+  assert.deepEqual(await saved(), [78.9]);
+  await page.evaluate(() => { location.hash = "#/weight"; });
+  await sheets(page).first().waitFor();
+  await field.tap();
+  await page.waitForTimeout(50);
+  await page.keyboard.type("78,4"); // over the previous value
+  await page.locator(".sheet .btn.primary").tap();
+  await settle(page);
+  assert.deepEqual(await saved(), [78.4], "one record a day");
 });
 
 /* ---------- Keyboard during a workout ---------- */

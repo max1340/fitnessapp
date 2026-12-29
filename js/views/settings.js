@@ -148,7 +148,7 @@ function openProfileSheet(onUpdate) {
 }
 
 /** Модальное окно логирования веса тела */
-function openBodyweightSheet(onSave) {
+export function openBodyweightSheet(onSave) {
   const currentKg = state.settings.bodyweightKg ?? (state.bodyweightLog[state.bodyweightLog.length - 1]?.weight ?? null);
   const unit = userUnit(), u = unitLabel(unit);
 
@@ -158,7 +158,8 @@ function openBodyweightSheet(onSave) {
     autocomplete: "off",
     class: "auth-input",
     value: currentKg ? formatNum(fromKg(currentKg, unit), 1) : "",
-    placeholder: unit === "lb" ? "160" : "75"
+    placeholder: unit === "lb" ? "160" : "75",
+    onfocus: () => setTimeout(() => inp.select(), 0) // новый вес набирают поверх прежнего
   });
 
   let bwSheet = null;
@@ -205,7 +206,7 @@ function openBodyweightSheet(onSave) {
     ) : null
   );
 
-  bwSheet = sheet(content, { title: t("settings.bodyweightSheetTitle") });
+  return bwSheet = sheet(content, { title: t("settings.bodyweightSheetTitle") });
 }
 
 export function openSettings() {

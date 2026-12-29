@@ -13,7 +13,10 @@
   "theme_color": "#0b0b0c",
   "categories": ["health", "fitness", "lifestyle"],
   "shortcuts": [
-    { "name": "Снять еду", "short_name": "Снять еду", "url": "./food.html?shoot", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
+    { "name": "Снять еду", "short_name": "Снять еду", "url": "./food.html?shoot", "icons": [{ "src": "icons/quick-snap.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Начать тренировку", "short_name": "Тренировка", "url": "./#/start", "icons": [{ "src": "icons/quick-start.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Записать вес", "short_name": "Записать вес", "url": "./#/weight", "icons": [{ "src": "icons/quick-weight.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Еда", "short_name": "Еда", "url": "./food.html", "icons": [{ "src": "icons/quick-food.png", "sizes": "192x192", "type": "image/png" }] }
   ],
   "icons": [
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },

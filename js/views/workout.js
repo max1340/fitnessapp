@@ -974,6 +974,40 @@ export function mount(root) {
   const LS_HOME_PROG = "fitness.home.programId";
   const FREE_ID = "__free__";
 
+  const programList = () => state.programs.filter(p => !p.archived).sort((a, b) => a.name.localeCompare(b.name));
+
+  /** Строка выбора тренировки; без программы — «Свободная тренировка». */
+  function programButton(p, onclick) {
+    let title = "", sub = t("workout.freeMetaSub");
+    if (p) {
+      const items = p.items || [], last = doneSessions(p.id).sort(byStart).pop();
+      title = last ? fmtDate(last.startedAt, true) : "";
+      sub = t("workout.progMeta", { exCount: items.length, setsCount: items.reduce((n, it) => n + (Number(it.sets) || 3), 0) }) +
+        (last ? t("workout.progMetaLast", { date: fmtRelativeDate(last.startedAt) }) : t("workout.progMetaNever"));
+    }
+    return h("button", { type: "button", class: "home-dd-item", title, onclick },
+      h("span", { class: "home-dd-item-main" },
+        h("strong", { class: "home-dd-item-title" }, p ? p.name : t("workout.freeWorkout")),
+        h("small", { class: "muted home-dd-item-sub" }, sub)));
+  }
+
+  /** «Начать тренировку» с иконки приложения: выбрали программу — тренировка пошла. */
+  function begin() {
+    if (mode !== "home") return null;
+    const act = activeSession();
+    if (act) { open(act); return null; }
+    const start = p => () => {
+      sh.close();
+      if (mode !== "home") return;
+      haptic("workoutStart");
+      localStorage.setItem(LS_HOME_PROG, p ? p.id : FREE_ID);
+      open(activeSession() || startSession(p && (getProgram(p.id) || p)));
+    };
+    const sh = sheet(h("div", { class: "home-dd-list" }, ...[...programList(), null].map(p => programButton(p, start(p)))),
+      { title: t("workout.beginTitle") });
+    return sh;
+  }
+
   function shortProgTitle(name = "") {
     const clean = String(name).split(/[—–]/)[0].trim();
     return clean.length > 26 ? clean.slice(0, 25) + "…" : (clean || name);
@@ -983,7 +1017,7 @@ export function mount(root) {
     mode = "home"; session = null; releaseLock(); clearInterval(clockTimer);
     clear(view);
     const act = activeSession();
-    const programs = state.programs.filter(p => !p.archived).sort((a, b) => a.name.localeCompare(b.name));
+    const programs = programList();
 
     let selectedId = localStorage.getItem(LS_HOME_PROG);
     if (selectedId !== FREE_ID && !programs.some(p => p.id === selectedId)) {
@@ -1017,41 +1051,15 @@ export function mount(root) {
     const ddItemsMap = new Map();
     const ddList = h("div", { class: "home-dd-list" });
 
-    for (const p of programs) {
-      const pSets = (p.items || []).reduce((n, it) => n + (Number(it.sets) || 3), 0);
-      const pLast = doneSessions(p.id).sort(byStart).pop();
-      const relDate = pLast ? fmtRelativeDate(pLast.startedAt) : "";
-      const pSub = t("workout.progMeta", { exCount: (p.items || []).length, setsCount: pSets }) +
-        (pLast ? t("workout.progMetaLast", { date: relDate }) : t("workout.progMetaNever"));
-      const itemBtn = h("button", {
-        type: "button",
-        class: "home-dd-item" + (selectedId === p.id ? " on" : ""),
-        title: pLast ? fmtDate(pLast.startedAt, true) : "",
-        onclick: () => { toggleDd(false); selectProg(p.id); }
-      },
-        h("span", { class: "home-dd-item-main" },
-          h("strong", { class: "home-dd-item-title" }, p.name),
-          h("small", { class: "muted home-dd-item-sub" }, pSub)),
-        h("span", { class: "home-dd-check" }, icon("check", 16))
-      );
-      ddItemsMap.set(p.id, itemBtn);
+    const addItem = (id, p) => { // отметку «on» ставит updateHomeContent
+      const itemBtn = programButton(p, () => { toggleDd(false); selectProg(id); });
+      itemBtn.append(h("span", { class: "home-dd-check" }, icon("check", 16)));
+      ddItemsMap.set(id, itemBtn);
       ddList.append(itemBtn);
-    }
-
+    };
+    for (const p of programs) addItem(p.id, p);
     if (programs.length) ddList.append(h("div", { class: "home-dd-divider" }));
-
-    const freeItemBtn = h("button", {
-      type: "button",
-      class: "home-dd-item" + (selectedId === FREE_ID ? " on" : ""),
-      onclick: () => { toggleDd(false); selectProg(FREE_ID); }
-    },
-      h("span", { class: "home-dd-item-main" },
-        h("strong", { class: "home-dd-item-title" }, t("workout.freeWorkout")),
-        h("small", { class: "muted home-dd-item-sub" }, t("workout.freeMetaSub"))),
-      h("span", { class: "home-dd-check" }, icon("check", 16))
-    );
-    ddItemsMap.set(FREE_ID, freeItemBtn);
-    ddList.append(freeItemBtn);
+    addItem(FREE_ID, null);
 
     ddWrap.append(
       ddTrigger,
@@ -1486,6 +1494,7 @@ export function mount(root) {
   }
 
   return {
+    begin,
     update() { if (mode === "home") home(); }, // во время тренировки не перерисовываем (не сбиваем ввод)
     destroy(opts = {}) {
       clearInterval(clockTimer); releaseLock();
