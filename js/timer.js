@@ -2,6 +2,8 @@
 // при сворачивании вкладки или экрана блокировки.
 // Не воспроизводит фоновое аудио во время отсчёта, поэтому НЕ приглушает и НЕ останавливает музыку пользователя (Spotify, Apple Music и др.).
 // Сохраняет состояние в localStorage, использует Web Worker для тиканья и Service Worker для уведомлений.
+// В APK (android-webview) уведомлений у страницы нет, а в фоне она засыпает. С версии 1.5.0 об окончании отдыха там
+// сообщает само приложение: объект FitnessRest (RestBridge.java) ставит системный будильник.
 import { h, fmtRest } from "./ui.js";
 import { state } from "./store.js";
 import { t } from "./i18n.js";
@@ -42,12 +44,18 @@ function stopHeartbeat() {
   heartbeatWorker = null;
 }
 
-function scheduleSWNotification() {
+function scheduleNotification() {
   if (state.settings.notifications === false) return;
+  if (!endAt || pausedLeftMs > 0 || fired) return;
+  if (window.FitnessRest) {
+    try {
+      window.FitnessRest.schedule(endAt, t("timer.restOver"), label || t("timer.nextSetBody"), !!state.settings.sound, !!state.settings.vibration);
+    } catch (e) { console.warn("FitnessRest:", e); }
+    return;
+  }
   if (!("serviceWorker" in navigator)) return;
   const sw = navigator.serviceWorker.controller;
   if (!sw) return;
-  if (!endAt || pausedLeftMs > 0 || fired) return;
 
   try {
     sw.postMessage({
@@ -61,7 +69,8 @@ function scheduleSWNotification() {
   } catch { /* ignore */ }
 }
 
-function cancelSWNotification() {
+function cancelNotification() {
+  if (window.FitnessRest) { window.FitnessRest.cancel(); return; }
   if (!("serviceWorker" in navigator)) return;
   const sw = navigator.serviceWorker.controller;
   if (!sw) return;
@@ -109,7 +118,7 @@ function restoreTimerState() {
       if (rem > 0) {
         loop();
         startHeartbeat();
-        scheduleSWNotification();
+        scheduleNotification();
         return true;
       } else if (rem > -300000) {
         // Завершился не более 5 минут назад при закрытом приложении
@@ -161,6 +170,7 @@ async function sendNotification() {
 }
 
 async function clearNotifications() {
+  if (window.FitnessRest) { window.FitnessRest.cancel(); return; }
   try {
     const reg = await navigator.serviceWorker?.getRegistration();
     if (reg && reg.getNotifications) {
@@ -202,16 +212,24 @@ async function beep() {
   } catch { /* ignore */ }
 }
 
+/** Приложение уже сообщило об этом отдыхе или вот-вот сообщит: второй сигнал со страницы не нужен. */
+function appSignals() {
+  const app = window.FitnessRest;
+  if (!app || state.settings.notifications === false) return false;
+  return app.signalled(endAt) || (document.hidden && app.enabled());
+}
+
 function finish() {
   fired = true;
   saveTimerState();
-  cancelSWNotification();
   stopHeartbeat();
   if (bar) {
     bar.classList.remove("timer-urgent");
     bar.classList.add("timer-shake");
     setTimeout(() => bar && bar.classList.remove("timer-shake"), 800);
   }
+  if (appSignals()) return;
+  cancelNotification();
   beep();
   if (state.settings.vibration && navigator.vibrate) navigator.vibrate([250, 120, 250, 120, 400]);
   sendNotification();
@@ -256,7 +274,7 @@ export function startRest(sec, lbl = "") {
   prepareSound();
   saveTimerState();
   startHeartbeat();
-  scheduleSWNotification();
+  scheduleNotification();
   loop();
 }
 
@@ -267,7 +285,7 @@ export function pauseRest() {
     pausedLeftMs = rem;
     clearInterval(ticking); ticking = null;
     stopHeartbeat();
-    cancelSWNotification();
+    cancelNotification();
     saveTimerState();
     render();
   }
@@ -279,7 +297,7 @@ export function resumeRest() {
   pausedLeftMs = 0;
   saveTimerState();
   startHeartbeat();
-  scheduleSWNotification();
+  scheduleNotification();
   loop();
 }
 
@@ -302,7 +320,7 @@ export function addRest(sec) {
     if (endAt <= Date.now() && !fired) finish();
   }
   saveTimerState();
-  scheduleSWNotification();
+  scheduleNotification();
   render();
 }
 
@@ -310,7 +328,7 @@ export function stopRest() {
   endAt = 0; pausedLeftMs = 0; fired = false;
   clearInterval(ticking); ticking = null;
   stopHeartbeat();
-  cancelSWNotification();
+  cancelNotification();
   saveTimerState();
   clearNotifications();
   render();

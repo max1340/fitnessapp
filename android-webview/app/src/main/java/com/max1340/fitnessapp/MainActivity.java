@@ -112,6 +112,7 @@ public class MainActivity extends Activity {
         });
 
         webView.addJavascriptInterface(new FileBridge(this), FileBridge.NAME);
+        webView.addJavascriptInterface(new RestBridge(this), RestBridge.NAME);
         setContentView(webView);
 
         if (savedInstanceState != null) {
@@ -205,6 +206,19 @@ public class MainActivity extends Activity {
         ValueCallback<Uri[]> callback = fileCallback;
         fileCallback = null;
         callback.onReceiveValue(files);
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        RestAlarm.appVisible = true; // from here on the page itself announces the end of a rest
+        RestAlarm.dismiss(this);
+    }
+
+    @Override
+    protected void onStop() {
+        RestAlarm.appVisible = false;
+        super.onStop();
     }
 
     @Override

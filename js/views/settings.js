@@ -441,6 +441,7 @@ export function openSettings() {
         t("settings.notificationsSub"),
         iosSwitch(st.notifications !== false, checked => {
           updateSettings({ notifications: checked });
+          if (checked) window.FitnessRest?.ask(); // разрешение Android: в APK его спрашивает само приложение
         })
       )
     );

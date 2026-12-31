@@ -5,4 +5,8 @@
     <string name="start_workout">Начать тренировку</string>
     <string name="log_weight">Записать вес</string>
     <string name="food">Еда</string>
+    <string name="rest_over">Конец отдыха</string>
+    <string name="rest_over_sound">Конец отдыха (без вибрации)</string>
+    <string name="rest_over_vibration">Конец отдыха (без звука)</string>
+    <string name="rest_over_silent">Конец отдыха (без звука и вибрации)</string>
 </resources>

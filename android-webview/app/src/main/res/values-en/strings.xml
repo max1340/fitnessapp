@@ -4,4 +4,8 @@
     <string name="start_workout">Start workout</string>
     <string name="log_weight">Log weight</string>
     <string name="food">Food</string>
+    <string name="rest_over">Rest over</string>
+    <string name="rest_over_sound">Rest over (no vibration)</string>
+    <string name="rest_over_vibration">Rest over (no sound)</string>
+    <string name="rest_over_silent">Rest over (no sound or vibration)</string>
 </resources>
