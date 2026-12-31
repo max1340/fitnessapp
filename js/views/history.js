@@ -299,12 +299,12 @@ export function mount(root) {
     filtersChanged();
   }
 
-  /** «Итоги» выбранного в фильтре года, иначе последнего; текущий год — только когда он заканчивается. */
+  /** «Итоги» сами видны только в сезон, как на главной; прошлые годы — когда год выбран в фильтре. */
   function renderRecap() {
-    const current = new Date().getFullYear();
+    const current = new Date().getFullYear(), season = recapSeason();
     const picked = Number(view.period.slice(2, 6)) || null;
     const year = availableRecapYears(state).find(y =>
-      (y < current || y === recapSeason()) && (!picked || y === picked));
+      picked ? y === picked && (y < current || y === season) : y === season);
     const card = year && !view.query.trim() && !view.program ? recapCard(year) : null;
     clear(recap);
     if (card) recap.append(card);

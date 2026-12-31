@@ -62,7 +62,7 @@ test("no regular expression breaks older iPhones", () => {
   assert.deepEqual(scripts.filter(f => /\(\?<[!=]/.test(readFileSync(f, "utf8"))), []);
 });
 
-test("history offers the recap of a finished year and follows the period filter", t => {
+test("history offers the recap in season, and later only for a year picked in the filter", t => {
   t.mock.timers.enable({ apis: ["Date"], now: new Date(2027, 5, 10).getTime() });
   db.setSpaceUser("tester1");
   store.state.user = { uid: "tester1" };
@@ -75,7 +75,13 @@ test("history offers the recap of a finished year and follows the period filter"
   const period = root.querySelector(".hist-period");
   const choose = v => { period.value = v; period.dispatchEvent(new window.Event("change", { bubbles: true })); };
 
-  assert.equal(year(), "2026", "last finished year by default");
+  assert.equal(year(), undefined, "out of season nothing hangs there");
+  for (const [date, shown] of [[[2027, 0, 31], "2026"], [[2027, 1, 1], undefined], [[2027, 11, 14], undefined], [[2027, 11, 15], "2027"]]) {
+    t.mock.timers.setTime(new Date(...date).getTime());
+    screen.update();
+    assert.equal(year(), shown, date.join());
+  }
+  t.mock.timers.setTime(new Date(2027, 5, 10).getTime());
   choose("y:2025");
   assert.equal(year(), "2025");
   choose("m:2025-02");
