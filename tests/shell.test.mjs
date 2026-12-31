@@ -3,6 +3,53 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { app, published, sheets, settle, activeName, workout } from "./shell.harness.js";
 
+/* ---------- Start before the sign-in server answers ---------- */
+async function lateAuth(t, who) {
+  const page = await (await app(t))();
+  await page.evaluate(v => localStorage.setItem("test:auth", v), who);
+  await page.reload();
+  await page.locator(".home-orb-btn").waitFor({ timeout: 1500 }); // the answer comes in 2 s
+  assert.equal(await page.locator("#auth-screen").isVisible(), false);
+  return page;
+}
+const lastUid = page => page.evaluate(() => JSON.parse(localStorage.getItem("fitness:device:user"))?.uid ?? null);
+
+test("start: what was written before the sign-in is confirmed gets sent after it", async t => {
+  const page = await lateAuth(t, "same");
+  const waiting = await page.evaluate(async () => {
+    const store = await import("/js/store.js");
+    globalThis.failWrite = true; // the database refuses everything until the sign-in
+    store.logBodyweight(81.5);
+    await new Promise(r => setTimeout(r, 50));
+    globalThis.failWrite = false;
+    return [store.pendingCount(), JSON.stringify(globalThis.writes)];
+  });
+  assert.ok(waiting[0] > 0);
+  assert.doesNotMatch(waiting[1], /81\.5/);
+  await page.evaluate(async () => {
+    const { pendingCount } = await import("/js/store.js");
+    for (let i = 0; pendingCount() && i < 60; i++) await new Promise(r => setTimeout(r, 100));
+  });
+  assert.match(await page.evaluate(() => JSON.stringify(globalThis.writes)), /users\/tester1.*81\.5/);
+  assert.equal(await lastUid(page), "tester1");
+});
+
+test("start: another account takes over with a clean page", async t => {
+  const page = await lateAuth(t, "other");
+  await page.waitForEvent("load");
+  await page.locator(".home-orb-btn").waitFor();
+  assert.equal(await page.evaluate(() => import("/js/store.js").then(s => s.state.user.uid)), "tester2");
+  assert.equal(await lastUid(page), "tester2");
+});
+
+test("start: a finished session leads to the sign-in screen", async t => {
+  const page = await lateAuth(t, "none");
+  await page.locator("#auth-screen").waitFor();
+  assert.equal(await lastUid(page), null);
+  await page.reload();
+  await page.locator("#auth-screen").waitFor();
+});
+
 /* ---------- Updates ---------- */
 const UPDATE_BTN = "#toast .toast-btn";
 async function controlled(page) {

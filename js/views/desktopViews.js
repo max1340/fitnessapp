@@ -2280,7 +2280,7 @@ export function renderDesktopSettings() {
   const S = foodStrings();
   const rowAdmin = food.access.admin ? h("div", { class: "row" },
     h("span", { class: "lab" }, h("b", {}, S.adminTitle), h("span", {}, S.adminSub)),
-    h("button", { type: "button", class: "btnGhost", onclick: () => location.assign("admin.html") }, S.adminOpen)) : "";
+    h("button", { type: "button", class: "btnGhost", onclick: () => location.assign("./#/admin") }, S.adminOpen)) : "";
 
   secAccount.append(rowUser, rowAdmin, delAccBtn);
 

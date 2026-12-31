@@ -1,6 +1,9 @@
 // Общие кирпичики страниц «Еда» и «Управление»: карточки со строками, как в настройках телефона.
-import { h, icon, fmtNum, parseNum } from "./ui.js";
+import { h, icon, fmtNum, parseNum, sheet } from "./ui.js";
 import { foodStrings } from "./foodStrings.js";
+
+/** Лист в том же виде, что вложенные экраны тренировок. */
+export const pageSheet = (content, { cls = "", ...options } = {}) => sheet(content, { ...options, cls: `page-sheet food-sheet ${cls}`.trim() });
 
 /** Карточка со строками: title над ней, note под ней. */
 export const group = (rows, { title = "", note = null, cls = "" } = {}) => h("section", { class: "fd-section " + cls },

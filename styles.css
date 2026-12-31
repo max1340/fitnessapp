@@ -133,7 +133,7 @@ a { color: inherit; }
 .topbar h1 { flex: 1; font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
 .sync { font-size: 12px; padding: 2px 8px; border: 1px dashed var(--mut); border-radius: 99px; color: var(--mut); }
 .view { flex: 1; padding: 12px 12px calc(var(--nav-h) + var(--safe-b) + 28px); display: flex; flex-direction: column; gap: 12px; }
-body.timer-on .view { padding-bottom: calc(var(--nav-h) + var(--timer-h) + var(--safe-b) + 28px); }
+body.timer-on #app .view { padding-bottom: calc(var(--nav-h) + var(--timer-h) + var(--safe-b) + 28px); }
 .nav {
   position: fixed; bottom: 0; left: 50%; transform: translateX(-50%); width: min(100%, var(--col)); z-index: 30;
   display: grid; grid-template-columns: repeat(5, 1fr); background: var(--card); border-top: 1px solid var(--line);

@@ -339,6 +339,7 @@ if (typeof window !== "undefined") {
 
 // Do not let a stale history editor or a restore replace a newer remote document.
 export async function guardedWrite(owner, name, id, value, accept) {
+  await auth.authStateReady?.(); // экран открывается раньше, чем подтверждён вход
   if (!owner || currentUserId !== owner || auth.currentUser?.uid !== owner)
     throw new Error("Account changed");
   const path = ref(db, docPath(name, id));

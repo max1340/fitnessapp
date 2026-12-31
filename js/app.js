@@ -2,7 +2,7 @@ import { h, clear, icon, sheet, toast } from "./ui.js";
 // Новые экспорты берём через пространство имён: при смешанных версиях из кэша отсутствие имени не сломает загрузку.
 import * as ui from "./ui.js";
 import * as food from "./foodServer.js";
-import { init, subscribe, state, activateUserSession, clearSession, pendingCount, activeSession, flushOfflineQueue, onQueueChange } from "./store.js";
+import { init, subscribe, state, activateUserSession, lastUser, clearSession, pendingCount, activeSession, flushOfflineQueue, onQueueChange } from "./store.js";
 import { startRest } from "./timer.js";
 import { waitForInitialAuth, onAuthChange } from "./auth.js";
 import { isFirebaseConfigured } from "../firebase-config.js";
@@ -19,6 +19,7 @@ import * as exercises from "./views/exercises.js";
 import * as progress from "./views/progress.js";
 import * as history from "./views/history.js";
 import { openPalette, initHotkeys } from "./palette.js";
+import { openPage, pageId } from "./pages.js";
 
 initPwa();
 
@@ -80,18 +81,86 @@ function runQuick() {
   quickSheet = id === "start" ? current.begin?.() : settingsView.openBodyweightSheet?.();
 }
 
+/* ---------- «Еда» и «Управление» ---------- */
+// Полноэкранные страницы поверх разделов: пока открыта одна из них, #app спрятан, но остаётся живым,
+// поэтому возвращаемся ровно туда, откуда ушли. Код страниц догружаем после запуска или по нажатию.
+const appEl = document.getElementById("app");
+function lazyPage(elId, load) {
+  let wait = null;
+  const page = { el: document.getElementById(elId), api: null, scroll: 0,
+    load: () => wait ||= load().then(api => page.api = api, e => { wait = null; throw e; }) };
+  return page;
+}
+const PAGES = { food: lazyPage("page-food", () => import("./foodApp.js")), admin: lazyPage("page-admin", () => import("./adminApp.js")) };
+let shownPage = null, appScroll = 0; // shownPage: { id, from }
+
+async function showPage(id, force) {
+  const before = shownPage?.id;
+  if (before === id && !force) return;
+  if (!before) appScroll = window.scrollY;
+  else if (before !== id) { PAGES[before].scroll = window.scrollY; PAGES[before].api?.hide(); }
+  shownPage = { id, from: window.history.state?.from || "" };
+  appEl.hidden = true;
+  for (const [name, page] of Object.entries(PAGES)) page.el.hidden = name !== id;
+  try {
+    const api = await PAGES[id].load();
+    if (shownPage?.id !== id || !state.user) return;
+    const back = before === "admin"; // вернулись в «Еду» из «Управления»
+    api.show(state.user, { fresh: !back && !force });
+    if (before !== id) window.scrollTo(0, back ? PAGES[id].scroll : 0);
+  } catch (e) {
+    console.error(e);
+    toast(t("app.bootError", { msg: e.message }));
+    if (shownPage?.id === id) window.location.replace("#/workout");
+  }
+}
+
+/** Прячет страницу и говорит, откуда её открывали; null — ничего не было открыто. */
+function hidePage() {
+  if (!shownPage) return null;
+  const { id, from } = shownPage;
+  shownPage = null;
+  PAGES[id].api?.hide();
+  PAGES[id].el.hidden = true;
+  appEl.hidden = false;
+  return from;
+}
+
+function refreshScreen() {
+  const data = dataSignature();
+  if (data === shownData || !current.update) return;
+  // экран может пропустить обновление, пока в нём фокус, — тогда не считаем данные показанными
+  shownData = main.contains(document.activeElement) ? "" : data;
+  main.classList.remove("enter"); // новые узлы не должны заново проигрывать появление
+  // не перерисовываем под руками, пока пользователь вводит текст в поле этого экрана
+  current.update();
+}
+
 function route({ force = false } = {}) {
   if (!state.user) return;
+  followFood();
   takeQuick();
+  const page = pageId();
+  if (page) {
+    if (force) currentId = null; // раздел под страницей соберём заново, когда вернёмся
+    return showPage(page, force);
+  }
+  const from = hidePage();
   const rawId = (location.hash.replace(/^#\/?/, "") || "workout");
 
-  if (rawId === "settings") {
-    window.history.replaceState(null, "", "#/workout");
-    setTimeout(() => openSettings(), 50);
-  }
+  if (rawId === "settings") window.history.replaceState(null, "", "#/workout");
+  if (rawId === "settings" || from === "settings") setTimeout(() => openSettings(), 50);
   const id = (rawId === "settings" ? "workout" : rawId);
   const r = ROUTES.find(x => x.id === id) || ROUTES[0];
-  if (!force && r.id === currentId) { runQuick(); return; }
+  if (!force && r.id === currentId) {
+    if (from !== null) {
+      document.title = t(r.titleKey) + " · " + t("app.name");
+      refreshScreen();
+      window.scrollTo(0, appScroll);
+    }
+    runQuick();
+    return;
+  }
   const preserveScroll = force && r.id === currentId;
   const prevWinY = preserveScroll ? window.scrollY : 0;
   if (current && current.destroy) current.destroy({ preserveMode: preserveScroll });
@@ -362,6 +431,8 @@ function showAuthFlow() {
   currentId = null;
   headerAction?.remove();
   clear(main);
+  hidePage();
+  for (const page of Object.values(PAGES)) page.api?.stop();
   openAuthScreen(async () => {
     if (backToDesktop()) return;
     authOpen = false;
@@ -391,6 +462,9 @@ async function boot() {
   initTimerBar(document.getElementById("timer-bar"));
   initHotkeys();
   document.getElementById("settings-btn").addEventListener("click", openSettings);
+  const foodBtn = document.getElementById("food-btn");
+  foodBtn.addEventListener("pointerdown", () => { PAGES.food.load().catch(() => {}); });
+  foodBtn.addEventListener("click", e => { e.preventDefault(); openPage("food"); });
   document.addEventListener("keydown", e => {
     if (e.key === "Escape") { // листы закрывает ui.js
       const cp = document.querySelector(".cmd-palette-backdrop");
@@ -417,7 +491,7 @@ async function boot() {
     // Enter на кнопке, ссылке и т.п. нажимает именно её.
     const onControl = e.key === "Enter" && (e.repeat ||
       e.target.closest?.("button, a[href], select, summary, label, [role=button], [tabindex]"));
-    if (!isTyping && !blocked && !onControl && currentId === "workout") {
+    if (!isTyping && !blocked && !onControl && currentId === "workout" && !shownPage) {
       const activeWork = activeSession();
       if (activeWork) {
         if (e.key.toLowerCase() === "j") {
@@ -459,45 +533,22 @@ async function boot() {
       return;
     }
     if (!first) runQuick();
-    if (!first && state.user && current && current.update) {
-      const data = dataSignature();
-      if (data === shownData) return;
-      // экран может пропустить обновление, пока в нём фокус, — тогда не считаем данные показанными
-      shownData = main.contains(document.activeElement) ? "" : data;
-      main.classList.remove("enter"); // новые узлы не должны заново проигрывать появление
-      // не перерисовываем под руками, пока пользователь вводит текст в поле этого экрана
-      current.update();
-    }
+    if (!first && state.user && current && !shownPage) refreshScreen(); // под открытой страницей обновим при возврате
   });
 
-  const t0 = performance.now();
   if (!isFirebaseConfigured) throw new Error(t("auth.errNoConfig"));
 
-  // Состояние входа берётся из IndexedDB без сети; без сессии (или по таймауту) показываем экран входа.
-  const user = await waitForInitialAuth();
-  if (user) {
-    if (backToDesktop()) return;
-    activateUserSession(user);
-    await init((ratio, text) => setSplash(20 + ratio * 75, text));
-    if (getLang() !== lastLang) {
-      lastLang = getLang();
-      buildNav();
-      refreshTimerI18n();
-    }
-    setSplash(100, t("app.ready"));
-    first = false;
-    route(); paintSync();
-  } else {
-    setSplash(100, t("app.ready"));
-    first = false;
-    showAuthFlow();
-  }
-
   // Дальнейшие изменения сессии: выход (в т.ч. из другой вкладки), удаление аккаунта, вход вне экрана входа.
-  onAuthChange(async u => {
+  const followAuth = () => onAuthChange(async u => {
     if (authOpen) return; // экран входа/регистрации сам завершает активацию
-    if (!u && state.user) { clearSession(); return; }
-    if (u && !state.user) {
+    if (!u && state.user) { first = false; clearSession(); return; } // экран входа откроет подписчик выше
+    if (u && state.user) {
+      // Вход подтверждён: отправляем то, что записали до ответа. Другой аккаунт — начинаем с чистого листа.
+      if (u.uid === state.user.uid) flushOfflineQueue();
+      else { activateUserSession(u); location.reload(); }
+      return;
+    }
+    if (u) {
       activateUserSession(u);
       lastLang = getLang();
       buildNav(); refreshTimerI18n();
@@ -505,7 +556,41 @@ async function boot() {
       route({ force: true }); paintSync();
     }
   });
-  const waitMs = Math.max(180, 420 - (performance.now() - t0));
+
+  // Сервер входа отвечает не сразу, поэтому известного человека не ждём: показываем его данные с устройства, а вход
+  // подтверждается следом. До подтверждения Firebase ничего не отправит: записи ждут в очереди этого аккаунта.
+  // Без сессии (или по таймауту) показываем экран входа.
+  const known = location.search === "?login=1" ? null : lastUser();
+  const user = known || await waitForInitialAuth();
+  if (user) {
+    if (backToDesktop()) return;
+    activateUserSession(user);
+    if (known) followAuth();
+    await init((ratio, text) => setSplash(20 + ratio * 75, text));
+    if (getLang() !== lastLang) {
+      lastLang = getLang();
+      buildNav();
+      refreshTimerI18n();
+    }
+    setSplash(100, t("app.ready"));
+    if (first) { // иначе вход уже отклонён, и открыт экран входа
+      first = false;
+      await route(); paintSync();
+    }
+  } else {
+    setSplash(100, t("app.ready"));
+    first = false;
+    showAuthFlow();
+  }
+
+  if (!known) followAuth();
+  // Страницы, которые скорее всего откроют, готовим заранее: тогда они появляются в то же касание.
+  setTimeout(() => {
+    if (state.user && food.foodOpen()) PAGES.food.load().catch(() => {});
+    if (food.access.admin) PAGES.admin.load().catch(() => {});
+  }, 1200);
+  // Заставка не должна мелькнуть, но и держать готовый экран незачем.
+  const waitMs = shownPage ? 0 : Math.max(0, 420 - performance.now());
   setTimeout(() => {
     if (!splash) return;
     splash.classList.add("hide");

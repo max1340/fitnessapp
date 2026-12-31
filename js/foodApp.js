@@ -1,31 +1,32 @@
-// Страница «Еда» (food.html): экран дня, меню «+» и настроек, цель и запуск.
-// Живёт отдельно от основного приложения; из его данных читает meta, а для итогов недели ещё и тренировки.
-import { h, clear, icon, iconBtn, sheet, toast, showUndoSnackbar, haptic, fmtNum, fmtShortDate, dismissUndo } from "./ui.js";
-import { waitForInitialAuth, onAuthChange } from "./auth.js";
-import { activateUserSession, uid, state, DEFAULT_SETTINGS, logBodyweight, userUnit, unitLabel, fmtWeight } from "./store.js";
-import { watchCollection, saveDoc, removeDoc, flushOfflineQueue, lsGetUser, lsSetUser } from "./db.js";
+// Страница «Еда» (#/food): экран дня, меню «+» и настроек, цель. Показывает и прячет её app.js; вход, настройки и вес — общие
+// с тренировками. После первого открытия продолжает работать и спрятанной: расчёты доходят до записи на любом экране.
+import { h, clear, icon, iconBtn, toast, showUndoSnackbar, haptic, fmtNum, fmtShortDate, dismissUndo } from "./ui.js";
+import { uid, state, logBodyweight, userUnit, unitLabel, fmtWeight } from "./store.js";
+import { watchCollection, saveDoc, removeDoc, lsGetUser, lsSetUser } from "./db.js";
 import { fromKg, bodyweightToKg, bodyweightLimits } from "./metrics.js";
 import { getLang, t } from "./i18n.js";
 import { FOOD_PREFIX, GOALS_ID, cleanItem, totals, readMeal, isSameDay, addDays, mealsOfDay, frequentMeals } from "./food.js";
 import { savePhoto, loadPhoto, prunePhotos } from "./foodPhotos.js";
-import { access, expectShared, foodOpen, loadStatus, onAccess, watchAccess } from "./foodServer.js";
+import { access, expectShared, foodOpen, loadStatus, onAccess, watchDetails } from "./foodServer.js";
 import { canCount, ownKey, usesShared } from "./foodKeys.js";
-import { isRunning, pendingJobs, resumeJobs, startJobs } from "./foodJobs.js";
+import { isRunning, pendingJobs, resumeJobs, startJobs, stopJobs } from "./foodJobs.js";
 import { keyActions, onSettingsChange, openAiSettings } from "./foodSettings.js";
 import { openMeal } from "./foodMeal.js";
-import { group, macroGrid, numberRow, row } from "./foodList.js";
+import { group, macroGrid, numberRow, pageSheet, row } from "./foodList.js";
 import { openWeek } from "./foodWeek.js";
 import { ageOf, aimKcal, aimOf, energyUse, planNews, readGoals, roughUse, trainingMinutes } from "./foodPlan.js";
 import { openGoalSheet } from "./foodGoals.js";
 import { openAdvice } from "./foodAdvice.js";
 import { buildFacts } from "./foodReview.js";
+import { leavePage, openPage } from "./pages.js";
 import { foodStrings } from "./foodStrings.js";
 
-const view = document.getElementById("view");
+const view = document.getElementById("food-view");
 const bar = document.getElementById("food-bar");
 const head = document.getElementById("food-head");
 
-let S = foodStrings();
+let S = null;
+let shown = false; // страница на экране
 let owner = null;
 let meals = [];
 let goals = readGoals();
@@ -98,7 +99,7 @@ function ring(share) {
 
 function summary(sum) {
   const goal = goals.kcal;
-  return h("section", { class: "fd-summary" },
+  return h("section", { class: "pg-card fd-summary" },
     h("div", { class: "fd-kcal" + (goal ? " has-goal" : "") }, goal ? ring(Math.min(1, sum.kcal / goal)) : null,
       h("strong", {}, String(sum.kcal)), h("span", {}, goal ? S.ofGoal(goal) : S.kcal)),
     goal ? null : h("button", { class: "btn small", type: "button", onclick: () => openGoals() }, S.setGoal),
@@ -126,9 +127,9 @@ function jobRow(job) {
 /** «Еда» закрыта этому человеку. Пока база не ответила, так не говорим. */
 function paintClosed() {
   if (access.known) {
-    view.append(h("section", { class: "panel fd-connect" }, h("h3", {}, S.closedTitle), h("p", { class: "muted" }, S.closedText), keyActions()));
+    view.append(h("section", { class: "pg-card fd-connect" }, h("h3", {}, S.closedTitle), h("p", { class: "muted" }, S.closedText), keyActions()));
   } else if (late) showMessage(S.accessUnknown, S.reload, () => location.reload());
-  else view.append(h("p", { class: "empty" }, S.loading));
+  else view.append(h("p", { class: "pg-empty" }, S.loading));
 }
 
 /** Строка на сегодняшнем экране: цель, вписанную руками, можно сверить с записями, а прежнюю подсказку пора уточнить. */
@@ -141,35 +142,42 @@ function planRow() {
 }
 
 function render() {
+  if (!shown) return; // нарисуем, когда страницу откроют
   const open = foodOpen();
   bar.hidden = gearBtn.hidden = weekBtn.hidden = !open || !owner;
   clear(view);
   if (!open) { paintClosed(); return; }
-  if (!loaded) { view.append(h("p", { class: "empty" }, S.loading)); return; }
+  if (!loaded) { view.append(h("p", { class: "pg-empty" }, S.loading)); return; }
   const list = mealsOfDay(meals, currentDay()), jobs = mealsOfDay(pendingJobs(), currentDay());
   view.append(dayNav(), summary(totals(list.flatMap(m => m.items))));
   if (!canCount() && !expectShared()) {
-    view.append(h("section", { class: "panel fd-connect" }, h("h3", {}, S.connectTitle),
+    view.append(h("section", { class: "pg-card fd-connect" }, h("h3", {}, S.connectTitle),
       h("p", { class: "muted" }, access.admin ? S.connectAdmin : S.connectText), keyActions()));
   }
   view.append(...[planRow()].filter(Boolean), list.length || jobs.length ? group([...list.map(mealRow), ...jobs.map(jobRow)])
-    : h("p", { class: "empty" }, day === null ? S.emptyHint : S.empty));
+    : h("p", { class: "pg-empty" }, day === null ? S.emptyHint : S.empty));
 }
 
 /* ---------- Шапка ---------- */
-const weekBtn = iconBtn("week", S.weekTitle, () => {
+const weekBtn = iconBtn("week", "", () => {
   watchSessions();
   openWeek(() => ({ meals, weights, goals }), t => showDay(t + 432e5), // полдень: добавленная там еда получит обычное время
     canCount() && planOf(goals, lastKg()).use ? () => advise(goals, lastKg(), factor => openGoals({ factor })) : null);
 });
-const gearBtn = iconBtn("gear", S.settings, () => openMenu(), "fd-gear");
+const gearBtn = iconBtn("gear", "", () => openMenu(), "fd-gear");
 
+/** Шапка и нижняя панель. Заново — только если сменился язык. */
 function buildChrome() {
-  document.title = S.page;
-  head.append(
-    h("a", { class: "btn icon", href: "./", "aria-label": S.back, title: S.back,
-      onclick: e => { e.preventDefault(); location.replace("./"); } }, icon("chevronLeft", 26)),
-    h("h1", {}, S.page));
+  if (S === foodStrings()) return;
+  S = foodStrings();
+  weekBtn.title = S.weekTitle;
+  weekBtn.setAttribute("aria-label", S.weekTitle);
+  paintNews();
+  clear(head).append(
+    h("a", { class: "btn icon", href: "#/workout", "aria-label": S.back, title: S.back,
+      onclick: e => { e.preventDefault(); leavePage(); } }, icon("chevronLeft")),
+    h("h1", {}, S.page), weekBtn, gearBtn);
+  buildBar();
 }
 
 const waiting = () => access.users.filter(p => p.asked).length;
@@ -186,12 +194,8 @@ function openMenu() {
   dismissUndo(); // подсказка «Отменить» закрывала бы строки листа
   watchSessions();
   const go = task => () => { sh.close(); task(); };
-  // «Управление» занимает в истории место этого листа: «Назад» оттуда возвращает на экран дня, а не к открытому меню.
-  const manage = () => {
-    addEventListener("pageshow", () => sh.close(), { once: true });
-    if (history.state?.overlayDepth) location.replace("admin.html"); else location.assign("admin.html");
-  };
-  const sh = sheet(h("div", { class: "stack fd-form" },
+  const manage = () => { openPage("admin", "food"); sh.close(); };
+  const sh = pageSheet(h("div", { class: "stack fd-form" },
     group([row(S.goalTitle, go(() => openGoals()), { value: goalText() || S.notSet }),
       row(S.aiTitle, go(() => openAiSettings()), { value: usesShared() ? S.sharedKey : ownKey() ? S.ownKey : S.notSet })]),
     access.admin ? group(row(S.adminTitle, manage, { sub: S.adminSub, value: waiting() ? S.newRequests(waiting()) : "" })) : null), { title: S.settings });
@@ -201,7 +205,7 @@ function openMenu() {
 /** Камера или галерея не открылись: старая версия Android-приложения или запрещённый доступ. */
 function explainPicker() {
   const inApp = /; wv\)/.test(navigator.userAgent);
-  const sh = sheet(h("div", { class: "stack" }, h("p", {}, inApp ? S.pickerApp : S.pickerBrowser),
+  const sh = pageSheet(h("div", { class: "stack" }, h("p", {}, inApp ? S.pickerApp : S.pickerBrowser),
     h("button", { class: "btn primary", type: "button", onclick: () => { sh.close(); openMeal({}, app); } }, S.manualLong)), { title: S.pickerTitle });
 }
 
@@ -211,7 +215,7 @@ let shoot = () => {};
 function openAdd(pickPhoto) {
   dismissUndo();
   const go = task => () => { sh.close(); task(); }, often = frequentMeals(meals, Date.now());
-  const sh = sheet(h("div", { class: "stack fd-form" },
+  const sh = pageSheet(h("div", { class: "stack fd-form" },
     group([row(S.gallery, go(pickPhoto), { lead: icon("image") }), row(S.describe, go(() => openMeal({}, app)), { lead: icon("pencil") }),
       row(S.logWeight, go(openWeight), { lead: icon("scale"), value: weights.length ? fmtWeight(weights.at(-1).weight) : "" })]),
     often.length ? group(often.map(meal => {
@@ -243,15 +247,11 @@ function buildBar() {
   const camera = picker(true), gallery = picker(false);
   const open = input => () => { opened = performance.now(); input.click(); };
   shoot = open(camera);
-  bar.append(camera, gallery,
+  clear(bar).append(camera, gallery,
     h("button", { class: "btn primary fd-shoot", type: "button", onclick: shoot }, icon("camera", 22), S.takePhoto),
-    h("button", { class: "btn icon fd-plus", type: "button", "aria-label": S.otherWays, title: S.otherWays, onclick: () => openAdd(open(gallery)) }, icon("plus", 26)));
-  new ResizeObserver(() => document.documentElement.style.setProperty("--fd-bar", bar.offsetHeight + "px")).observe(bar);
-  weekBtn.title = S.weekTitle; // язык аккаунта мог смениться
-  weekBtn.setAttribute("aria-label", S.weekTitle);
-  paintNews();
-  head.append(weekBtn, gearBtn);
+    h("button", { class: "btn icon pg-round fd-plus", type: "button", "aria-label": S.otherWays, title: S.otherWays, onclick: () => openAdd(open(gallery)) }, icon("plus", 26)));
 }
+new ResizeObserver(() => { if (bar.offsetHeight) view.style.setProperty("--fd-bar", bar.offsetHeight + "px"); }).observe(bar);
 
 /* ---------- Запуск с иконки ---------- */
 /**
@@ -261,7 +261,7 @@ function buildBar() {
 async function openFromShortcut() {
   const query = new URLSearchParams(location.search);
   if (!query.has("photo") && !query.has("shoot")) return;
-  history.replaceState(history.state, "", location.pathname);
+  history.replaceState(history.state, "", location.pathname + location.hash);
   if (query.has("photo")) {
     try {
       const res = await fetch("native-photo.jpg", { cache: "no-store" });
@@ -270,14 +270,14 @@ async function openFromShortcut() {
     } catch (e) { console.warn("food photo from the app:", e); toast(S.errors.photo); }
     return;
   }
-  const sh = sheet(h("button", { class: "btn primary fd-shoot-now", type: "button", onclick: () => { sh.close(); shoot(); } }, icon("camera", 56), S.takePhoto),
+  const sh = pageSheet(h("button", { class: "btn primary fd-shoot-now", type: "button", onclick: () => { sh.close(); shoot(); } }, icon("camera", 56), S.takePhoto),
     { title: S.newMeal, full: true });
 }
 
 let entered = false;
 /** Снимок с иконки ждёт, пока станет известно, что «Еда» открыта. */
 function enter() {
-  if (entered || !foodOpen()) return;
+  if (entered || !shown || !foodOpen()) return;
   entered = true;
   openFromShortcut();
 }
@@ -361,7 +361,7 @@ function openWeight() {
   const unit = userUnit(), last = weights.at(-1)?.weight;
   let value = last ? Math.round(fromKg(last, unit) * 10) / 10 : 0;
   const field = numberRow(S.weightLabel, unitLabel(unit), value, v => { value = v; });
-  const sh = sheet(h("form", { class: "stack fd-form", onsubmit: e => {
+  const sh = pageSheet(h("form", { class: "stack fd-form", onsubmit: e => {
     e.preventDefault();
     const kg = bodyweightToKg(value, unit), [min, max] = bodyweightLimits(unit);
     if (kg === null) { haptic("error"); toast(t("progress.bwInvalidToast", { min, max, u: unitLabel(unit) })); field.input.focus(); return; }
@@ -376,21 +376,20 @@ function openWeight() {
 
 /* ---------- Запуск ---------- */
 function showMessage(text, label, onclick) {
-  clear(view).append(h("div", { class: "empty stack" }, h("p", {}, text), h("button", { class: "btn primary", type: "button", onclick }, label)));
+  clear(view).append(h("div", { class: "pg-empty" }, h("p", {}, text), h("button", { class: "btn primary", type: "button", onclick }, label)));
 }
 
-/** Вес и настройки кладём и в state: logBodyweight переписывает оба документа целиком и должен исходить из свежих. */
+/** logBodyweight переписывает журнал веса и настройки целиком: разрешаем его, только когда оба документа известны. */
 function readBody(docs, fromCache) {
   const body = docs.find(d => d.id === "bodyweight"), settings = docs.find(d => d.id === "settings");
   weights = Object.values(body?.items || {}).filter(w => w?.weight > 0).sort((a, b) => a.t - b.t);
   bodyKnown ||= !fromCache || !!(body && settings);
-  if (bodyKnown) state.bodyweightLog = weights;
-  if (settings) { const { id, ...rest } = settings; state.settings = { ...DEFAULT_SETTINGS, ...rest }; }
 }
 
 function watchDiary(jobsReady) {
-  let shown = "", pruned = false;
-  watchCollection("meta", (docs, fromCache) => {
+  const who = owner;
+  let drawn = "", pruned = false;
+  diaryOff = watchCollection("meta", (docs, fromCache) => {
     meals = docs.map(readMeal).filter(Boolean);
     const saved = docs.find(d => d.id === GOALS_ID);
     goals = readGoals(saved);
@@ -402,55 +401,60 @@ function watchDiary(jobsReady) {
       jobsReady.then(() => prunePhotos(owner, new Set([...meals, ...pendingJobs()].map(m => m.id)))).catch(() => {});
     }
     const data = JSON.stringify([meals, goals, weights]);
-    if (data !== shown) { shown = data; render(); }
+    if (data !== drawn) { drawn = data; render(); }
   }, err => {
     console.error("food diary:", err);
-    if (!loaded) showMessage(S.loadError, S.reload, () => location.reload());
+    if (!loaded && shown) showMessage(S.loadError, S.reload, () => location.reload());
   });
   // Без сети и без сохранённой копии ответа не будет: показываем пустой день, записи уйдут из очереди позже.
-  setTimeout(() => { if (!loaded) { loaded = true; render(); } }, 2500);
+  setTimeout(() => { if (owner === who && !loaded) { loaded = true; render(); } }, 2500);
 }
+
+let diaryOff = null;
 
 function start(user) {
-  owner = user.uid;
-  activateUserSession(user);
-  if (S !== foodStrings()) { // язык аккаунта отличается от языка устройства
-    S = foodStrings();
-    clear(head);
-    buildChrome();
-  }
-  buildBar();
-  flushOfflineQueue();
-  onSettingsChange(() => { render(); resumeJobs(); });
-  onAccess(() => {
-    paintNews();
-    render();
-    if (loaded) resumeJobs(); // доступ могли открыть, пока снимок ждал ключа
-    enter();
-  });
-  watchAccess(user, { page: true });
-  setTimeout(() => { if (!access.known && !foodOpen()) { late = true; render(); } }, 10000);
+  const who = owner = user.uid;
+  setTimeout(() => { if (owner === who && !access.known && !foodOpen()) { late = true; render(); } }, 10000);
   watchDiary(startJobs(owner, { done: storeCounted, change: () => { if (loaded) render(); } }));
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden || !loaded) return;
-    render();
-    if (!access.server) loadStatus();
-  });
 }
 
-async function boot() {
+/** fresh — пришли из приложения, а не вернулись из «Управления»: открываем сегодняшний день. */
+export function show(user, { fresh = true } = {}) {
+  shown = true;
   buildChrome();
+  if (owner !== user.uid) { stop(); start(user); }
+  if (fresh) day = null;
+  document.title = S.page;
+  watchDetails();
+  if (!access.server) loadStatus();
   render();
-  const user = await waitForInitialAuth();
-  if (user) start(user);
-  else showMessage(S.login, S.loginBtn, () => location.replace("./"));
-  onAuthChange(u => {
-    if (!owner && u) start(u); // вход подтвердился позже, чем истекло ожидание
-    else if (owner && u?.uid !== owner) location.reload(); // выход или другой аккаунт в соседней вкладке
-  });
+  enter();
 }
 
-boot().catch(e => {
-  console.error(e);
-  showMessage(S.loadError, S.reload, () => location.reload());
+export function hide() { shown = false; }
+
+/** Выход из аккаунта. */
+export function stop() {
+  diaryOff?.(); sessionsOff?.();
+  diaryOff = sessionsOff = goalSheet = owner = day = null;
+  stopJobs();
+  thumbs.clear();
+  meals = []; weights = []; sessions = [];
+  goals = readGoals();
+  loaded = synced = bodyKnown = late = false;
+  ringShown = 0;
+}
+
+onSettingsChange(() => { render(); resumeJobs(); });
+onAccess(() => {
+  if (!owner) return;
+  paintNews();
+  render();
+  if (loaded) resumeJobs(); // доступ могли открыть, пока снимок ждал ключа
+  enter();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !shown || !loaded) return;
+  render();
+  if (!access.server) loadStatus();
 });

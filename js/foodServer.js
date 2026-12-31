@@ -10,10 +10,11 @@ const TIMEOUT = 100000; // чуть дольше, чем сам сервер ж�
 const OWNER_ONLY = ["key", "denied", "credit", "model"]; // чинит только владелец ключа
 
 /** known — база ответила; users — все пользователи (только у владельца); server — { ready, service, … } или null, пока сервер не ответил; trouble — код ошибки, если не смог;
-    usage — расходы на общий ключ { uid: { "2026-12-26": { count, cost } } } или null, пока не загружены. */
-const CLOSED = { admin: false, known: false, granted: false, requested: false, users: [], server: null, trouble: "", usage: null };
+    lastServer — ответ сервера с прошлого раза, только для показа; usage — расходы на общий ключ { uid: { "2026-12-26": { count, cost } } } или null, пока не загружены. */
+const CLOSED = { admin: false, known: false, granted: false, requested: false, users: [], server: null, lastServer: null, trouble: "", usage: null };
 export const access = { ...CLOSED };
 let user = null, offs = [];
+let details = false, listed = false, lists = {};
 const listeners = new Set();
 const changed = () => { for (const cb of [...listeners]) cb(); };
 export function onAccess(cb) { listeners.add(cb); return () => listeners.delete(cb); }
@@ -25,6 +26,7 @@ async function call(method, path, body, signal) {
   signal?.addEventListener("abort", stop);
   try {
     if (signal?.aborted) stop();
+    await auth.authStateReady?.(); // экран открывается раньше, чем Firebase подтвердит вход
     const token = await auth.currentUser.getIdToken();
     const res = await fetch(FOOD_SERVER + path, { method, signal: ctrl.signal, body: body && JSON.stringify(body),
       headers: { Authorization: "Bearer " + token, ...(body && { "Content-Type": "application/json" }) } });
@@ -49,15 +51,32 @@ export const sharedReady = () => (access.admin || access.granted) && access.serv
 let asking = null;
 export function loadStatus() {
   if (!FOOD_SERVER || !(access.admin || access.granted)) return Promise.resolve();
-  return asking ||= call("GET", "/status").then(status => { access.server = status; access.trouble = ""; }, e => {
+  return asking ||= call("GET", "/status").then(status => { access.server = status; access.trouble = ""; remember(); }, e => {
     access.trouble = e.code;
     console.warn("food server:", e.code);
   }).finally(() => { asking = null; changed(); });
 }
 /** Расходы нужны только странице владельца. */
-export const loadUsage = () => call("GET", "/usage").then(usage => { access.usage = usage; changed(); }, e => console.warn("food usage:", e.code));
-export async function saveShared(config) { access.server = await call("PUT", "/key", config); changed(); }
-export async function removeShared() { access.server = await call("DELETE", "/key"); changed(); }
+export const loadUsage = () => call("GET", "/usage").then(usage => { access.usage = usage; remember(); changed(); }, e => console.warn("food usage:", e.code));
+export async function saveShared(config) { access.server = await call("PUT", "/key", config); remember(); changed(); }
+export async function removeShared() { access.server = await call("DELETE", "/key"); remember(); changed(); }
+
+/**
+ * Что владелец видел в «Управлении» в прошлый раз: страница сразу открывается с этими данными, а база и сервер их обновляют.
+ * Прав это не даёт: их проверяют правила базы и сервер.
+ */
+const LAST = "food:owner";
+function remember() {
+  if (user && access.admin) lsSetUser(user.uid, LAST, JSON.stringify({ lists, usage: access.usage, server: access.server || access.lastServer }));
+}
+function recall() {
+  try {
+    const last = JSON.parse(lsGetUser(user.uid, LAST) || "null");
+    if (!last) return;
+    lists = last.lists || {};
+    Object.assign(access, { admin: true, users: mergeUsers(lists), usage: last.usage || null, lastServer: last.server || null });
+  } catch { /* испорченная копия не нужна */ }
+}
 
 /** Один список из трёх: open — «Еда» открыта, asked — просит доступ, seen — когда последний раз входил. Владелец первый, дальше по имени. */
 function mergeUsers({ people, foodAccess, foodRequests }) {
@@ -85,32 +104,53 @@ export function stopAccess() {
   for (const off of offs) off?.();
   offs = [];
   user = null;
+  details = listed = false;
+  lists = {};
   Object.assign(access, CLOSED);
   changed();
 }
 
-/** page — открыта сама «Еда»: ей нужны ещё сервер и, если это владелец, список людей. */
-export function watchAccess(who, { page = false } = {}) {
+const watch = (path, cb) => {
+  const who = user;
+  offs.push(watchRoot(path, v => { if (user === who) { cb(v); changed(); } }));
+};
+
+export function watchAccess(who) {
   stopAccess();
   user = who;
   if (!FOOD_SERVER) { changed(); return; }
   introduce(who);
-  const watch = (path, cb) => offs.push(watchRoot(path, v => { if (user === who) { cb(v); changed(); } }));
-  const lists = {}, answered = new Set();
+  recall();
+  const answered = new Set();
   const own = (path, cb) => watch(path + "/" + who.uid, v => {
     cb(v);
     access.known = answered.add(path).size === 2;
     if (access.known) lsSetUser(who.uid, "food:shared", access.admin || access.granted ? "1" : "");
-    if (page && !access.server) loadStatus();
+    if (details && !access.server) loadStatus();
   });
   own("admins", v => {
-    if (v === true && !access.admin && page) for (const name of ["people", "foodAccess", "foodRequests"])
-      watch(name, map => { lists[name] = map; access.users = mergeUsers(lists); });
     access.admin = v === true;
+    if (access.admin) { remember(); watchLists(); }
+    else { lsSetUser(who.uid, LAST, ""); Object.assign(access, { users: [], usage: null, lastServer: null }); }
   });
   own("foodAccess", v => { access.granted = v !== null; });
-  if (page) watch("foodRequests/" + who.uid, v => { access.requested = v !== null; });
   changed();
+}
+
+function watchLists() {
+  if (!details || listed) return;
+  listed = true;
+  for (const name of ["people", "foodAccess", "foodRequests"])
+    watch(name, map => { lists[name] = map; access.users = mergeUsers(lists); remember(); });
+}
+
+/** Открыли «Еду» или «Управление»: им нужны ещё сервер, свой запрос доступа и, если это владелец, список людей. */
+export function watchDetails() {
+  if (details || !user || !FOOD_SERVER) return;
+  details = true;
+  watch("foodRequests/" + user.uid, v => { access.requested = v !== null; });
+  if (access.admin) watchLists();
+  loadStatus();
 }
 
 /** База отвечает не сразу. Тому, у кого доступ уже был, не говорим «закрыто» раньше времени. */

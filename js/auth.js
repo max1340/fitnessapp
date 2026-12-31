@@ -76,6 +76,7 @@ export async function signUp(email, password, displayName) {
 
 /** Смена имени в Firebase Auth; без сети отклоняется. */
 export async function updateUserName(name) {
+  await auth.authStateReady?.();
   const u = auth.currentUser;
   if (!u) throw Object.assign(new Error("no-user"), { code: "auth/requires-recent-login" });
   await updateProfile(u, { displayName: name });

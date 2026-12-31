@@ -19,7 +19,7 @@ async function review() {
       if(hostname==="www.gstatic.com" || pathname==="/js/auth.js")
         return route.fulfill({body:stub,contentType:"text/javascript",headers:{"Access-Control-Allow-Origin":"*"}});
       if(hostname==="fitness.invalid" && pathname==="/") return route.fulfill({path:"index.html"});
-      if(hostname==="fitness.invalid" && pathname==="/admin.html") return route.fulfill({contentType:"text/html",body:"<title>panel</title>"}); // сама страница проверяется в food.browser.cjs
+      if(hostname==="fitness.invalid" && pathname==="/") return route.fulfill({contentType:"text/html",body:"<title>panel</title>"}); // сама страница проверяется в food.browser.cjs
       if(hostname==="fitness.invalid" && /^\/(js\/(views\/)?\w+\.js|firebase-config\.js|styles\.css|share\.css|desktop\.(html|css)|icons\/icon.svg)$/.test(pathname))
         return route.fulfill({path:pathname.slice(1)});
       return route.abort();
@@ -117,7 +117,7 @@ async function review() {
     await page.locator("#sec-account").getByText("Люди, тренировки и расходы").waitFor();
     if(process.env.DESKTOP_SHOTS) await page.locator("#sec-account").screenshot({path:path.join(process.env.DESKTOP_SHOTS,"owner-account.png")});
     await page.locator("#sec-account .btnGhost").filter({hasText:"Открыть"}).click();
-    await page.waitForURL("**/admin.html");
+    await page.waitForURL("**/#/admin");
     await page.goto("https://fitness.invalid/desktop.html#/settings");
     await page.evaluate(()=>sessionStorage.setItem("guest","1"));
     await page.reload();

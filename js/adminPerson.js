@@ -1,12 +1,12 @@
 // Управление: экран одного человека — доступ к «Еде», тренировки и расходы на общий ключ.
-import { h, clear, sheet, toast, haptic, fmtDate, fmtNum, fmtRelativeDate, fmtShortDate } from "./ui.js";
+import { h, clear, toast, haptic, fmtDate, fmtNum, fmtRelativeDate, fmtShortDate } from "./ui.js";
 import { watchRoot } from "./db.js";
 import { fmtWeight, unitLabel } from "./store.js";
 import { getLang } from "./i18n.js";
 import { sessionStats, usableDuration } from "./metrics.js";
 import { access, allow, onAccess, revoke } from "./foodServer.js";
 import { countedSince, readWorkouts, setGroups, spending, workoutStats } from "./adminStats.js";
-import { group, row } from "./foodList.js";
+import { group, row, pageSheet } from "./foodList.js";
 import { foodStrings } from "./foodStrings.js";
 
 const PAGE = 5, PLOT = 72; // высота столбцов, px
@@ -38,8 +38,8 @@ function openWorkout(s) {
   const S = foodStrings(), minutes = usableDuration(s);
   const sets = e => setGroups(e).map(g => (g.weight ? `${fmtNum(g.weight)} ${unitLabel(e.unit)} × ${g.reps.join(", ")}` : S.reps(g.reps.join(", ")))).join("; ");
   const done = s.entries.map(e => [e.exerciseName, sets(e)]).filter(([, text]) => text);
-  sheet(h("div", { class: "stack fd-form" },
-    h("section", { class: "panel fd-facts" }, fact(S.workoutDate, fmtShortDate(s.startedAt)), fact(S.workoutTime, minutes ? S.minutes(Math.round(minutes)) : "–"), fact(S.workoutVolume, lifted(sessionStats(s).volume)), fact(S.workoutExercises, String(done.length))),
+  pageSheet(h("div", { class: "stack fd-form" },
+    h("section", { class: "pg-card fd-facts" }, fact(S.workoutDate, fmtShortDate(s.startedAt)), fact(S.workoutTime, minutes ? S.minutes(Math.round(minutes)) : "–"), fact(S.workoutVolume, lifted(sessionStats(s).volume)), fact(S.workoutExercises, String(done.length))),
     done.length ? group(done.map(([name, text]) => h("div", { class: "fd-row" }, h("span", { class: "grow" }, h("span", {}, name), h("small", {}, text))))) : null),
   { title: s.programName || S.workout, full: true });
 }
@@ -62,7 +62,7 @@ function workoutsBlock(workouts) {
   const paint = () => { clear(recent).append(group(workouts.slice(0, shown).map(rows), { title: S.recentWorkouts })); more.hidden = shown >= workouts.length; };
   paint();
   return [
-    h("section", { class: "fd-section" }, h("h2", {}, S.workouts), h("div", { class: "panel ad-train" },
+    h("section", { class: "fd-section" }, h("h2", {}, S.workouts), h("div", { class: "pg-card ad-train" },
       h("p", { class: "fd-total" }, h("strong", {}, String(stats.month)), h("span", { class: "muted" }, S.perMonth(stats.month))),
       weeksChart(stats.weeks),
       h("div", { class: "fd-facts" }, fact(S.factLast, fmtRelativeDate(stats.last)), fact(S.factTotal, String(stats.total)),
@@ -121,7 +121,6 @@ export function openPerson(uid) {
     watchRoot(`users/${uid}/sessions`, showWorkouts, e => { clearTimeout(timer); console.warn("workouts:", e?.code || e); noAnswer(); }),
     onAccess(paint)
   ];
-  const sh = sheet(box, { title: called(p), full: true, onClose: () => { clearTimeout(timer); for (const off of offs) off(); } });
-  sh.el.classList.add("ad-sheet");
+  const sh = pageSheet(box, { title: called(p), full: true, cls: "ad-sheet", onClose: () => { clearTimeout(timer); for (const off of offs) off(); } });
   paint();
 }

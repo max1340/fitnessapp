@@ -104,7 +104,7 @@ function append(el, children) {
 
 export const $ = (sel, root = document) => root.querySelector(sel);
 export function clear(el) {
-  const isLayout = el && el.isConnected && el.tagName !== "SELECT" && el.id !== "view";
+  const isLayout = el && el.isConnected && el.tagName !== "SELECT" && !el.classList.contains("view");
   const sheetScroller = isLayout ? el.closest(".sheet-body") : null;
   const winY = isLayout ? window.scrollY : 0;
   const winX = isLayout ? window.scrollX : 0;

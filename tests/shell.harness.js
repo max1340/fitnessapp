@@ -23,7 +23,15 @@ export const onValue = (path, cb) => {
   const timer = setTimeout(() => cb({ val: () => seed[name] || null }), Number(localStorage.getItem("test:delay") || 0));
   return () => clearTimeout(timer);
 };
-export const MIN_PASSWORD_LEN = 8, waitForInitialAuth = async () => ({ uid: "tester1", displayName: "A", email: "t@example.org" }), onAuthChange = () => () => {};
+// test:auth — the sign-in server answers late: "same" person, "other" person or "none"
+const person = uid => ({ uid, displayName: "A", email: "t@example.org" }), late = localStorage.getItem("test:auth");
+const answer = late === "none" ? null : person(late === "other" ? "tester2" : "tester1");
+if (late) auth.currentUser = null;
+export const MIN_PASSWORD_LEN = 8, waitForInitialAuth = async () => answer;
+export const onAuthChange = cb => {
+  if (late) setTimeout(() => { auth.currentUser = answer; cb(answer); }, 2000);
+  return () => {};
+};
 `;
 
 /** What the server publishes; the update tests change it. */

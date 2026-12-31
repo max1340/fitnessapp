@@ -32,8 +32,14 @@ test("every script and stylesheet works offline", () => {
 
 test("pages and service worker carry the same release number", () => {
   const release = sw.match(/CACHE_VERSION = "v(\d+)"/)[1];
-  for (const page of ["index.html", "desktop.html", "food.html", "admin.html"])
+  for (const page of ["index.html", "desktop.html"])
     assert.deepEqual([...new Set([...readFileSync(page, "utf8").matchAll(/\?v=(\d+)/g)].map(m => m[1]))], [release], page);
+});
+
+test("old addresses of Food and Admin lead into the app", () => {
+  // Их открывают Android-приложение и ярлыки: ?photo и ?shoot не должны потеряться.
+  assert.match(readFileSync("food.html", "utf8"), /location\.replace\("\.\/" \+ location\.search \+ "#\/food"\)/);
+  assert.match(readFileSync("admin.html", "utf8"), /location\.replace\("\.\/#\/admin"\)/);
 });
 
 test("the icon offers the same quick actions in the web app and in the APK", () => {

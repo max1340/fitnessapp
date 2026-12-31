@@ -1,33 +1,39 @@
-// Управление (admin.html): люди, их тренировки, кому открыта «Еда» и во что она обходится. Открывается только владельцу
+// Управление (#/admin): люди, их тренировки, кому открыта «Еда» и во что она обходится. Открывается только владельцу
 // (admins/{uid}), но защищает не она: права проверяют правила базы и сервер.
 import { h, clear, icon, haptic, fmtRelativeDate } from "./ui.js";
-import { watchLast } from "./db.js";
-import { waitForInitialAuth, onAuthChange } from "./auth.js";
-import { activateUserSession } from "./store.js";
+import { lsGetUser, lsSetUser, watchLast } from "./db.js";
 import { findService } from "./foodAi.js";
-import { access, allow, loadStatus, loadUsage, onAccess, refuse, watchAccess } from "./foodServer.js";
+import { access, allow, loadStatus, loadUsage, onAccess, refuse, watchDetails } from "./foodServer.js";
 import { openSharedKey } from "./foodSettings.js";
 import { group, row } from "./foodList.js";
 import { avatar, called, failed, line, mail, money, monthName, openPerson } from "./adminPerson.js";
 import { lastWorkout, spentIn, thisMonth } from "./adminStats.js";
+import { leavePage } from "./pages.js";
 import { foodStrings } from "./foodStrings.js";
 
-const view = document.getElementById("view");
+const view = document.getElementById("admin-view");
 const head = document.getElementById("admin-head");
-const SETTINGS = "./#/settings";
 const MANY = 8; // поиск нужен, только когда список не помещается на экран
 
-let S = foodStrings();
+let S = null;
+let shown = false; // страница на экране
+let usageLater = false; // расходы спросим, когда база подтвердит, что это владелец
 let owner = null;
 let late = false; // база долго не отвечает, владелец ли это
 let page = null;
 const trained = new Map(); // uid → { live, t } последней тренировки; нет записи — база ещё не ответила или не пустила
+const TRAINED = "food:trained"; // то же с прошлого раза, чтобы строки не менялись на глазах
+const watched = new Map(); // uid → отписка
 
 /* ---------- Люди ---------- */
 function watchTraining() {
-  for (const { uid } of access.users) if (!trained.has(uid)) {
-    trained.set(uid, null);
-    watchLast(`users/${uid}/sessions`, "startedAt", 2, map => { trained.set(uid, lastWorkout(map, Date.now())); paint(); });
+  for (const { uid } of access.users) if (!watched.has(uid)) {
+    watched.set(uid, null); // ответ из памяти приходит раньше, чем вернётся отписка
+    watched.set(uid, watchLast(`users/${uid}/sessions`, "startedAt", 2, map => {
+      trained.set(uid, lastWorkout(map, Date.now()));
+      lsSetUser(owner, TRAINED, JSON.stringify([...trained].map(([id, last]) => [id, { live: false, t: last.t }])));
+      paint();
+    }));
   }
 }
 /** «Это вы, тренировка вчера». Пока о тренировках ничего не известно, на их месте почта. */
@@ -57,9 +63,9 @@ function userRow(p) {
 
 /* ---------- Страница ---------- */
 function keyGroup() {
-  const { server, trouble, usage } = access, ready = server?.ready, month = thisMonth(Date.now());
+  const { trouble, usage } = access, server = access.server || (trouble ? null : access.lastServer), ready = server?.ready, month = thisMonth(Date.now());
   const spent = usage && line(monthName(month), money(Object.values(usage).reduce((sum, days) => sum + spentIn(days, month), 0)));
-  const key = server ? row(S.sharedKey, () => openSharedKey(), { value: ready ? findService(server.service).name : S.notSet })
+  const key = server ? row(S.sharedKey, async () => { if (!access.server) await loadStatus(); if (access.server) openSharedKey(); }, { value: ready ? findService(server.service).name : S.notSet })
     : trouble ? row(S.sharedKey, e => { e.currentTarget.disabled = true; loadStatus(); loadUsage(); }, { value: S.retry, mark: null }) : line(S.sharedKey, "…");
   return group([spent, key], { title: S.spend, note: server ? (ready ? null : S.sharedNone) : trouble ? S.errors[trouble] || S.errors.request : null });
 }
@@ -98,52 +104,58 @@ function buildPage() {
 
 function message(text, label, onclick) {
   page = null;
-  clear(view).append(h("div", { class: "empty stack" }, h("p", {}, text), label ? h("button", { class: "btn primary", type: "button", onclick }, label) : null));
+  clear(view).append(h("div", { class: "pg-empty" }, h("p", {}, text), label ? h("button", { class: "btn primary", type: "button", onclick }, label) : null));
 }
 
 function paint() {
+  if (!shown) return;
   if (access.admin) {
-    if (!page) { page = buildPage(); loadUsage(); }
+    page ??= buildPage();
     watchTraining();
     page.paint();
   }
-  else if (access.known) message(S.adminOnly, S.adminLeave, () => location.replace("./"));
+  else if (access.known) message(S.adminOnly, S.adminLeave, () => leavePage());
   else if (late) message(S.accessUnknown, S.reload, () => location.reload());
   else message(S.loading);
 }
 
 function buildHead() {
+  if (S === foodStrings()) return;
+  S = foodStrings();
+  page = null;
+  clear(head).append(h("a", { class: "btn icon", href: "#/settings", "aria-label": S.goBack, title: S.goBack,
+    onclick: e => { e.preventDefault(); leavePage("#/settings"); } }, icon("chevronLeft")), h("h1", {}, S.adminTitle));
+}
+
+export function show(user) {
+  shown = true;
+  buildHead();
+  if (owner !== user.uid) {
+    stop();
+    const who = owner = user.uid;
+    try { for (const [uid, last] of JSON.parse(lsGetUser(owner, TRAINED) || "[]")) trained.set(uid, last); } catch { /* испорченная копия не нужна */ }
+    setTimeout(() => { if (owner === who && !access.known) { late = true; paint(); } }, 10000);
+  }
   document.title = S.adminTitle;
-  const fromFood = history.state?.fromFood || (history.length > 1 && /\/food\.html$/.test(document.referrer.split(/[?#]/)[0]));
-  if (fromFood) history.replaceState({ fromFood: true }, ""); // после обновления страницы referrer уже другой
-  clear(head).append(h("a", { class: "btn icon", href: fromFood ? "food.html" : SETTINGS, "aria-label": S.goBack, title: S.goBack,
-    onclick: e => { e.preventDefault(); if (fromFood) history.back(); else location.replace(SETTINGS); } }, icon("chevronLeft", 26)), h("h1", {}, S.adminTitle));
+  watchDetails();
+  loadStatus();
+  if (access.admin) loadUsage(); else usageLater = true;
+  paint();
 }
 
-/* ---------- Запуск ---------- */
-function start(user) {
-  owner = user.uid;
-  activateUserSession(user);
-  S = foodStrings(); // язык аккаунта может отличаться от языка устройства
-  buildHead();
-  onAccess(paint);
-  watchAccess(user, { page: true });
-  setTimeout(() => { if (!access.known) { late = true; paint(); } }, 10000);
+export function hide() { shown = false; }
+
+/** Выход из аккаунта. */
+export function stop() {
+  for (const off of watched.values()) off?.();
+  watched.clear();
+  trained.clear();
+  owner = page = null;
+  late = usageLater = false;
 }
 
-async function boot() {
-  buildHead();
-  message(S.loading);
-  const user = await waitForInitialAuth();
-  if (user) start(user);
-  else message(S.adminLogin, S.loginBtn, () => location.replace("./"));
-  onAuthChange(u => {
-    if (!owner && u) start(u); // вход подтвердился позже, чем истекло ожидание
-    else if (owner && u?.uid !== owner) location.reload(); // выход или другой аккаунт в соседней вкладке
-  });
-}
-
-boot().catch(e => {
-  console.error(e);
-  message(S.loadError, S.reload, () => location.reload());
+onAccess(() => {
+  if (!owner) return;
+  if (usageLater && access.admin) { usageLater = false; loadUsage(); }
+  paint();
 });

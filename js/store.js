@@ -37,6 +37,17 @@ function readDevicePrefs() {
 function writeDevicePrefs(s) {
   try { localStorage.setItem(LS_DEVICE_PREFS, JSON.stringify({ lang: s.lang, theme: s.theme, interface: s.interface })); } catch { /* ignore */ }
 }
+/** Кто входил последним. Экран открывается сразу с его данными на устройстве, а вход подтверждается следом (app.js). */
+const LS_LAST_USER = "fitness:device:user";
+export function lastUser() {
+  try {
+    const u = JSON.parse(localStorage.getItem(LS_LAST_USER) || "null");
+    return /^[A-Za-z0-9_-]{6,128}$/.test(u?.uid || "") ? u : null;
+  } catch { return null; }
+}
+function rememberUser(u) {
+  try { if (u) localStorage.setItem(LS_LAST_USER, JSON.stringify(u)); else localStorage.removeItem(LS_LAST_USER); } catch { /* ignore */ }
+}
 function normalizeDoc(coll, d) {
   if (!d || typeof d !== "object") return d;
   if (coll === "exercises") {
@@ -185,6 +196,7 @@ export function activateUserSession(user) {
   setSpaceUser(user.uid);
   if (getSpaceUser() !== user.uid) throw new Error("Invalid uid");
   state.user = { uid: user.uid, email: user.email || "", displayName: user.displayName || "" };
+  rememberUser(state.user);
   state.profile = null;
   state.exercises = [];
   state.programs = [];
@@ -204,6 +216,7 @@ export const getLastEmail = () => lastEmail;
 /** Сброс локального состояния при выходе / удалении аккаунта. Идемпотентно. */
 export function clearSession() {
   stopSubscriptions();
+  rememberUser(null);
   if (state.user?.email) lastEmail = state.user.email;
   setSpaceUser(null);
   state.user = null;
@@ -228,6 +241,7 @@ export async function logoutProfile() {
 /** Удаление аккаунта: повторный ввод пароля → удаление fitnessApp/users/{uid} → deleteUser. */
 export async function deleteAccount(password) {
   const uidNow = state.user?.uid;
+  await auth.authStateReady?.(); // экран открывается раньше, чем подтверждён вход
   if (!uidNow || auth.currentUser?.uid !== uidNow) throw Object.assign(new Error("no-user"), { code: "auth/requires-recent-login" });
   if (!navigator.onLine) throw Object.assign(new Error("offline"), { code: "auth/network-request-failed" });
   await reauthenticate(password);

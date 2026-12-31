@@ -8,6 +8,7 @@ import { isStandalone, promptPwaInstall } from "../pwa.js";
 import { saveCsv, saveJson } from "../files.js";
 import { foodStrings } from "../foodStrings.js";
 import * as food from "../foodServer.js";
+import { openPage } from "../pages.js";
 
 
 export function applyTheme() {
@@ -579,10 +580,10 @@ export function openSettings() {
 
     /* Сборка экрана */
     const F = foodStrings();
-    const goTo = (title, sub, url) => row(title, sub, h("span", { class: "stg-chevron" }, icon("chevronRight", 18)), () => location.assign(url));
+    const goTo = (title, sub, page, from) => row(title, sub, h("span", { class: "stg-chevron" }, icon("chevronRight", 18)), () => { openPage(page, from); sh.close(); });
     // Тестовая страница открывается каждый день, поэтому стоит вне сворачиваемых разделов. Видна тем, кому её открыл владелец.
-    const foodCard = food.foodOpen?.() === false ? [] : [h("div", { class: "stg-card" }, goTo(F.menuTitle, F.menuSub, "food.html"),
-      food.access.admin ? goTo(F.adminTitle, F.adminSub, "admin.html") : null)];
+    const foodCard = food.foodOpen?.() === false ? [] : [h("div", { class: "stg-card" }, goTo(F.menuTitle, F.menuSub, "food"),
+      food.access.admin ? goTo(F.adminTitle, F.adminSub, "admin", "settings") : null)];
     wrap.append(
       profileCard,
       ...foodCard,

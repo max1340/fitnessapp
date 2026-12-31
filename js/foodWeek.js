@@ -1,9 +1,10 @@
 // Итоги недели: калории по дням рядом с целью, средние, вес и тренировки.
-import { h, clear, iconBtn, sheet, fmtNum } from "./ui.js";
+import { h, clear, iconBtn, fmtNum } from "./ui.js";
 import { watchCollection } from "./db.js";
 import { fmtWeight } from "./store.js";
 import { getLang } from "./i18n.js";
 import { addDays, isSameDay, weekStart, weekStats } from "./food.js";
+import { pageSheet } from "./foodList.js";
 import { foodStrings } from "./foodStrings.js";
 
 const PLOT = 132; // высота столбцов, px
@@ -37,9 +38,9 @@ export function openWeek(data, openDay, advise) {
     clear(box).append(
       h("div", { class: "fd-days" }, iconBtn("chevronLeft", S.prevWeek, () => { start = addDays(start, -7); paint(); }),
         h("h2", { "aria-live": "polite" }, `${date(start, { day: "numeric", month: "short" })} – ${date(addDays(start, 6), { day: "numeric", month: "short" })}`), next),
-      h("section", { class: "panel" }, h("div", { class: "panel-head" }, h("h3", {}, S.weekKcal),
+      h("section", { class: "pg-card" }, h("div", { class: "panel-head" }, h("h3", {}, S.weekKcal),
         goals.kcal ? h("small", { class: "fd-goal-key" }, S.goalLine(goals.kcal)) : null), chart(week.days, goals.kcal)),
-      h("section", { class: "panel fd-facts" },
+      h("section", { class: "pg-card fd-facts" },
         fact(S.meanKcal, week.kcal === null ? "–" : `${week.kcal} ${S.kcal}`, goals.kcal ? S.goalNote(`${goals.kcal} ${S.kcal}`) : ""),
         fact(S.meanProtein, week.p === null ? "–" : `${week.p} ${S.g}`, goals.p ? S.goalNote(`${fmtNum(goals.p)} ${S.g}`) : ""),
         fact(S.weightLabel, weight ? fmtWeight(weight.kg) : "–",
@@ -50,6 +51,6 @@ export function openWeek(data, openDay, advise) {
   }
 
   const off = watchCollection("sessions", docs => { sessions = docs; if (box.isConnected) paint(); }, e => console.warn("food week:", e));
-  const sh = sheet(box, { title: S.weekTitle, full: true, onClose: off });
+  const sh = pageSheet(box, { title: S.weekTitle, full: true, onClose: off });
   paint();
 }

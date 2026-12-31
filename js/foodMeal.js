@@ -1,13 +1,13 @@
 // Лист приёма пищи: новый по фото, новый по описанию, незаконченный расчёт или уже записанный.
 // Сразу видно только название и калории; числа каждого продукта открываются нажатием на его строку.
-import { h, clear, icon, sheet, toast, dismissUndo, confirmDialog, haptic } from "./ui.js";
+import { h, clear, icon, toast, dismissUndo, confirmDialog, haptic } from "./ui.js";
 import { uid } from "./store.js";
 import { storageWarning } from "./db.js";
 import { FOOD_PREFIX, NUTRIENTS, cleanItem, isEmptyItem, scaleItem, portionOf, totals } from "./food.js";
 import { preparePhoto } from "./foodPhotos.js";
 import { addJob, ask, closeView, dropJob, isRunning, run } from "./foodJobs.js";
 import { openAiSettings, keyActions } from "./foodSettings.js";
-import { group, macroGrid, numberRow, row } from "./foodList.js";
+import { group, macroGrid, numberRow, row, pageSheet } from "./foodList.js";
 import { foodStrings } from "./foodStrings.js";
 
 const PORTIONS = [[0.5, "½"], [1, "1"], [1.5, "1½"], [2, "2"]];
@@ -99,7 +99,7 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
       item.grams = v;
     });
     nutrient("kcal", S.calories, S.kcal); nutrient("p", S.protein, S.g); nutrient("f", S.fat, S.g); nutrient("c", S.carbs, S.g);
-    const one = sheet(h("div", { class: "stack fd-form" },
+    const one = pageSheet(h("div", { class: "stack fd-form" },
       group(h("div", { class: "fd-row" }, name)),
       group(["grams", ...NUTRIENTS].map(k => fields[k].el), { note: fresh ? null : S.scaleHint, cls: "fd-fields" }),
       button(S.done, "primary", () => one.close()),
@@ -198,7 +198,7 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
       analyze();
     };
     const input = words(hintInput.value, submit, { placeholder: S.hintPlaceholder, "aria-label": S.hintLabel });
-    const one = sheet(h("div", { class: "stack fd-form" }, input, button(S.recalc, "primary", submit)), { title: S.hintLabel });
+    const one = pageSheet(h("div", { class: "stack fd-form" }, input, button(S.recalc, "primary", submit)), { title: S.hintLabel });
     input.focus({ preventScroll: true });
   }
 
@@ -229,8 +229,8 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
     ask(job, { hint: "", items: [], title: "" });
   }
 
-  sh = sheet(h("div", { class: "stack fd-sheet" }, shot, status, form, askBox, refineRow, manualBtn, removeBtn, foot), {
-    title: isNew ? S.newMeal : S.meal, full: true, bodyClass: "fd-body",
+  sh = pageSheet(h("div", { class: "stack fd-sheet" }, shot, status, form, askBox, refineRow, manualBtn, removeBtn, foot), {
+    title: isNew ? S.newMeal : S.meal, full: true, bodyClass: "fd-body", cls: "fd-meal-sheet", // название блюда крупно стоит ниже, второй заголовок не нужен
     beforeClose: async () => {
       if (busy()) return true; // досчитается и запишется само
       const same = snapshot() === initial;
@@ -244,7 +244,6 @@ export function openMeal({ meal = null, file = null, job = null }, app) {
       if (job) closeView(job);
     }
   });
-  sh.el.classList.add("fd-meal-sheet"); // название блюда крупно стоит ниже, второй заголовок не нужен
   title.value = draft.title;
   if (job) { job.view = view; if (job.base64) image.src = `data:image/jpeg;base64,${job.base64}`; }
   paintItems();

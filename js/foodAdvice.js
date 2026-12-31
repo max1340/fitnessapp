@@ -1,10 +1,10 @@
 // Лист «Сверка с ИИ»: человек рассказывает о своём обычном дне, ИИ смотрит записи, уточняет расход и говорит, что попробовать.
-import { h, clear, icon, sheet, toast, haptic } from "./ui.js";
+import { h, clear, icon, toast, haptic } from "./ui.js";
 import { uid } from "./store.js";
 import { getSpaceUser, lsGetUser, lsSetUser } from "./db.js";
 import { getLang } from "./i18n.js";
 import { checkRecords } from "./foodKeys.js";
-import { group } from "./foodList.js";
+import { group, pageSheet } from "./foodList.js";
 import { factorOf } from "./foodPlan.js";
 import { foodStrings } from "./foodStrings.js";
 
@@ -66,7 +66,7 @@ export function openAdvice({ plan, facts, apply }) {
     wait();
   }
 
-  sh = sheet(box, { title: S.adviceTitle });
+  sh = pageSheet(box, { title: S.adviceTitle });
   const saved = lastAnswer();
   if (work && !work.failed) wait(); else if (saved) paintAnswer(saved); else paintAsk();
 }

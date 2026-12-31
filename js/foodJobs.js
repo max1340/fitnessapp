@@ -87,9 +87,20 @@ export function resumeJobs() {
 /** done(job) превращает готовый расчёт в запись, change() перерисовывает экран. */
 export async function startJobs(user, { done, change }) {
   owner = user; finished = done; changed = change;
-  for (const job of await loadJobs(owner).catch(() => [])) if (!jobs.has(job.id)) addJob(job);
+  const saved = await loadJobs(user).catch(() => []);
+  if (owner !== user) return;
+  for (const job of saved) if (!jobs.has(job.id)) addJob(job);
   changed();
   resumeJobs();
-  window.addEventListener("online", resumeJobs);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) resumeJobs(); });
 }
+
+/** Выход из аккаунта: незаконченное лежит в IndexedDB и продолжится после входа. */
+export function stopJobs() {
+  owner = null; finished = changed = () => {};
+  for (const controller of running.values()) controller.abort();
+  running.clear();
+  jobs.clear();
+}
+
+window.addEventListener("online", resumeJobs);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) resumeJobs(); });

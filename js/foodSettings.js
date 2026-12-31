@@ -1,9 +1,9 @@
 // Чем считать калории: общим ключом или своим на этом устройстве. Здесь же форма общего ключа для владельца.
-import { h, clear, sheet, toast, haptic, confirmDialog, fmtNum } from "./ui.js";
+import { h, clear, toast, haptic, confirmDialog, fmtNum } from "./ui.js";
 import { SERVICES, findService, serviceOfKey, checkKey } from "./foodAi.js";
 import { access, askAccess, foodOpen, onAccess, removeShared, saveShared, sharedReady } from "./foodServer.js";
 import { ownKey, ownModel, ownService, removeOwnKey, saveOwn, useShared, usesShared } from "./foodKeys.js";
-import { group, numberRow, row } from "./foodList.js";
+import { group, numberRow, row, pageSheet } from "./foodList.js";
 import { foodStrings } from "./foodStrings.js";
 
 const priceLabel = model => (model.price ? `: ${model.price.map(p => fmtNum(Number(p.toFixed(2)))).join(" / ")} $` : "");
@@ -113,7 +113,7 @@ export function openAiSettings(onSaved) {
       option(S.ownKey, S.ownText, !shared, () => { shared = false; paint(); })]));
   }
   paint();
-  const sh = sheet(h("div", { class: "stack fd-form" }, choice, form), { title: S.aiTitle });
+  const sh = pageSheet(h("div", { class: "stack fd-form" }, choice, form), { title: S.aiTitle });
 }
 
 const SERVER_SERVICES = SERVICES.filter(s => s.id !== "claude"); // SDK Claude рассчитан на браузер
@@ -132,7 +132,7 @@ export function openSharedKey(onSaved) {
     if (!(await confirmDialog(S.sharedRemoveAsk, { ok: S.remove, danger: true }))) return;
     if (await fields.attempt(removeBtn, removeShared)) sh.close();
   }) : null;
-  const sh = sheet(h("form", { class: "stack fd-form", onsubmit: async e => {
+  const sh = pageSheet(h("form", { class: "stack fd-form", onsubmit: async e => {
     e.preventDefault();
     const { service, key, modelId } = fields.read();
     if (!key && !mine(service)) { fields.fail(S.keyEmpty); return; }

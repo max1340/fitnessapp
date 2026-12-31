@@ -101,7 +101,7 @@ async function open(browser, name, { remote = {}, server = null, first = ".fd-su
     .replace("globalThis.writes.push([path,null])", "remoteWrite(path,null)")
     .replace("onValue = () => () => {}", "onValue = remoteWatch")
     .replace("uid:'tester1'}", "uid:'tester1',getIdToken:async()=>'id-token'}") +
-    "export const MIN_PASSWORD_LEN=8,waitForInitialAuth=async()=>sessionStorage.guest?null:({uid:'tester1',displayName:'Алексей',email:'test@example.org'}),onAuthChange=()=>()=>{};";
+    "export const MIN_PASSWORD_LEN=8,waitForInitialAuth=async()=>sessionStorage.slowAuth?new Promise(()=>{}):sessionStorage.guest?null:({uid:'tester1',displayName:'Алексей',email:'test@example.org'}),onAuthChange=cb=>{waitForInitialAuth().then(cb);return()=>{}};";
   await context.addInitScript(start => {
     if (!sessionStorage.getItem("remote")) sessionStorage.setItem("remote", JSON.stringify(start));
     const all = () => JSON.parse(sessionStorage.getItem("remote") || "{}"), watchers = [];
@@ -132,10 +132,10 @@ async function open(browser, name, { remote = {}, server = null, first = ".fd-su
     if (pathname === "/native-photo.jpg" && ai.native) return route.fulfill({ body: ai.native, contentType: "image/jpeg" });
     if (hostname === "www.gstatic.com" || pathname === "/js/auth.js")
       return route.fulfill({ body: stub, contentType: "text/javascript", headers: { "Access-Control-Allow-Origin": "*" } });
-    if (hostname === "fitness.invalid" && pathname === "/") return route.fulfill({ contentType: "text/html", body: "<title>home</title>" });
+    if (hostname === "fitness.invalid" && pathname === "/") return route.fulfill({ path: "index.html" });
     // Шрифт на телефоне может оказаться шире, чем здесь: вёрстку проверяем самым широким из обычных.
     if (pathname === "/food.css" && !shots) return route.fulfill({ contentType: "text/css", body: readFileSync("food.css", "utf8") + '\n* { font-family: Verdana, "DejaVu Sans", sans-serif !important; }' });
-    if (hostname === "fitness.invalid" && /^\/(js\/(views\/)?[\w-]+\.js|vendor\/anthropic\.js|firebase-config\.js|styles\.css|food\.(html|css)|(index|admin)\.html|recap\.css|icons\/icon.svg)$/.test(pathname))
+    if (hostname === "fitness.invalid" && /^\/(js\/(views\/)?[\w-]+\.js|vendor\/anthropic\.js|firebase-config\.js|(styles|share|recap|food)\.css|(index|food|admin)\.html|icons\/icon.svg)$/.test(pathname))
       return route.fulfill({ path: pathname.slice(1) });
     return route.abort();
   });
@@ -145,6 +145,7 @@ async function open(browser, name, { remote = {}, server = null, first = ".fd-su
   const field = i => page.locator(".fd-fields input").nth(i); // вес, ккал, Б, Ж, У
   await page.goto("https://fitness.invalid/food.html");
   await page.locator(first).waitFor();
+  await page.locator("#splash").waitFor({ state: "detached" });
   // Снимок больше, чем нужно ИИ: проверяем уменьшение.
   const photo = { name: "lunch.png", mimeType: "image/png", buffer: Buffer.from(await page.evaluate(() => {
     const c = document.createElement("canvas"); c.width = 2400; c.height = 1800;
@@ -178,8 +179,8 @@ async function open(browser, name, { remote = {}, server = null, first = ".fd-su
     stored: slot => page.evaluate(s => localStorage.getItem("fitness:tester1:food:" + s), slot),
     remoteFood: () => page.evaluate(() => remoteFood()),
     shot: async id => { if (shots) { await page.waitForTimeout(400); await page.screenshot({ path: path.join(shots, `${name}-${id}.png`) }); } },
-    noOverflow: async where => assert.deepEqual(await page.evaluate(() => Array.from(document.querySelectorAll("body *"))
-      .filter(el => el.clientWidth > 0 && el.getBoundingClientRect().right > innerWidth + 1).map(el => el.className?.baseVal ?? el.className).slice(0, 5)), [], "overflow: " + where)
+    noOverflow: async where => { await page.locator("#splash").waitFor({ state: "detached" }); assert.deepEqual(await page.evaluate(() => Array.from(document.querySelectorAll("body *"))
+      .filter(el => el.clientWidth > 0 && el.getBoundingClientRect().right > innerWidth + 1).map(el => el.className?.baseVal ?? el.className).slice(0, 5)), [], "overflow: " + where); }
   };
 }
 
@@ -234,7 +235,7 @@ async function diary(browser) {
     Object.defineProperty(navigator, "standalone", { value: on, configurable: true });
     Object.defineProperty(screen, "height", { value: innerHeight + px, configurable: true });
     dispatchEvent(new Event("resize"));
-    return [document.documentElement.classList.contains("short-view"), getComputedStyle(document.documentElement).getPropertyValue("--safe-b").trim()];
+    return [document.documentElement.classList.contains("short-view"), getComputedStyle(document.getElementById("page-food")).getPropertyValue("--safe-b").trim()];
   }, [standalone, gap]);
   assert.deepEqual(await shortView(true, 59), [true, "8px"]);
   assert.equal((await shortView(true, 0))[0], false);
@@ -513,13 +514,12 @@ async function diary(browser) {
   assert.equal(await stored("key:openrouter"), "");
   await sheetsClosed();
 
-  // Без входа — приглашение войти.
+  // Вход кончился: прежний человек помнится, но сервер ответил «не вошли» — остаётся только экран входа.
   await page.evaluate(() => { sessionStorage.guest = "1"; });
   await page.reload();
-  await page.getByText("Войдите в аккаунт").waitFor();
-  assert.equal(await page.locator("#food-bar").isVisible(), false);
-  await button("Войти").tap();
-  await page.waitForURL("https://fitness.invalid/");
+  await page.locator("#auth-screen").waitFor();
+  assert.equal(await page.locator("#page-food").isVisible(), false);
+  assert.equal(await page.evaluate(() => localStorage.getItem("fitness:device:user")), null, "nobody is remembered after that");
   assert.deepEqual(errors, []);
 }
 
@@ -656,19 +656,19 @@ async function owner(browser) {
   await boss.rowOf("Управление").getByText("Запросов: 1").waitFor();
   await boss.shot("menu");
   await boss.rowOf("Управление").tap();
-  await boss.page.waitForURL("**/admin.html");
+  await boss.page.waitForURL(/#\/admin$/);
   // «Назад» возвращает на экран дня: меню закрыто, лишнего шага в истории нет.
   const steps = await boss.page.evaluate(() => history.length);
   await boss.page.getByRole("link", { name: "Назад" }).tap();
-  await boss.page.waitForURL("**/food.html");
+  await boss.page.waitForURL(/#\/food$/);
   await boss.page.locator(".fd-summary").waitFor();
   await boss.sheetsClosed();
   assert.equal(await boss.page.evaluate(() => history.state?.overlayDepth || 0), 0);
   await boss.button("Настройки. Просят доступ: 1").tap();
   await boss.rowOf("Управление").tap();
-  await boss.page.waitForURL("**/admin.html");
+  await boss.page.waitForURL(/#\/admin$/);
   assert.equal(await boss.page.evaluate(() => history.length), steps);
-  const sharedRow = boss.page.locator("#view button.fd-row").filter({ hasText: "Общий ключ" });
+  const sharedRow = boss.page.locator("#admin-view button.fd-row").filter({ hasText: "Общий ключ" });
   await sharedRow.getByText("Не задано").waitFor();
   await boss.shot("panel-new");
   await sharedRow.tap();
@@ -692,7 +692,7 @@ async function owner(browser) {
   await boss.page.getByText("Это вы, тренируется сейчас").waitFor();
   assert.deepEqual([await rows(), await subs()], [["Алексей", "ivan.ivanov.with.a.long.address"], ["Это вы, тренируется сейчас", "Тренировка вчера"]]);
   const plain = async locator => (await locator.allTextContents()).map(s => s.replace(/\s/g, " "));
-  assert.deepEqual(await plain(boss.page.locator("#view .fd-value")), ["0 $", "0,12 $", "OpenRouter"], "own month, everybody's month, the key");
+  assert.deepEqual(await plain(boss.page.locator("#admin-view .fd-value")), ["0 $", "0,12 $", "OpenRouter"], "own month, everybody's month, the key");
   assert.equal(await boss.page.getByRole("searchbox").isVisible(), false, "a short list needs no search");
   await boss.page.getByText("Общий ключ сохранён").waitFor({ state: "hidden" });
   for (const [width, height] of [[390, 844], [320, 640], [1280, 800]]) {
@@ -801,10 +801,10 @@ async function owner(browser) {
   await boss.page.evaluate(() => { sessionStorage.denied = "1"; });
   await boss.page.reload();
   await boss.page.getByText("Нет связи").waitFor();
-  assert.equal((await subs())[1], ivan, "nothing is known about the workouts");
+  assert.equal((await subs())[1], "Тренировка вчера", "the last known answer stays on the screen");
   await person("ivan01");
   await boss.page.getByText("Не удалось загрузить тренировки").waitFor();
-  assert.deepEqual(await plain(boss.page.locator(".ad-person .fd-value")), ["–"]);
+  assert.deepEqual(await plain(boss.page.locator(".ad-person .fd-value")), ["0,02 $", "0,40 $", "0,42 $"], "and so do the last known costs");
   await toggle(ivan).waitFor();
   await leave();
   for (const path of ["**/status", "**/usage"]) await boss.page.unroute(path);
@@ -815,7 +815,7 @@ async function owner(browser) {
   await boss.page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   await boss.shot("panel-light");
   await boss.page.getByRole("link", { name: "Назад" }).tap();
-  await boss.page.waitForURL("**/food.html");
+  await boss.page.waitForURL(/#\/food$/);
   await boss.page.locator(".fd-summary").waitFor();
   await boss.gallery.setInputFiles(boss.photo);
   await boss.items.nth(1).waitFor();
@@ -830,14 +830,81 @@ async function owner(browser) {
   await boss.page.getByText("Люди, тренировки и расходы").waitFor();
   await boss.shot("settings-row");
   await boss.page.getByText("Люди, тренировки и расходы").tap();
-  await boss.page.waitForURL("**/admin.html");
+  await boss.page.waitForURL(/#\/admin$/);
   await boss.page.getByText("Тренировка вчера").waitFor();
   await boss.page.getByRole("link", { name: "Назад" }).tap();
-  await boss.page.waitForURL("https://fitness.invalid/#/settings");
+  await boss.page.getByText("Люди, тренировки и расходы").waitFor(); // обратно в настройки
   await boss.page.evaluate(() => { sessionStorage.guest = "1"; });
   await boss.page.goto("https://fitness.invalid/admin.html");
-  await boss.page.getByText("Войдите в аккаунт владельца").waitFor();
+  await boss.page.locator("#auth-screen").waitFor();
   assert.deepEqual(boss.errors, []);
+}
+
+/** Одно приложение: «Еда» и «Управление» открываются без перезагрузки, «Назад» возвращает туда, откуда ушли, данные видны до ответа серверов. */
+async function single(browser) {
+  const exercises = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [root + `users/${me}/exercises/e${i}`, { id: "e" + i, name: "Упражнение " + i, muscleGroup: "Группа " + i, unit: "kg", defaultSets: 3 }]));
+  const { page, errors, button, rowOf, closeSheet, sheetsClosed } = await open(browser, "single", { server: { admin: true, config: { service: "openrouter", key: KEYS.openrouter, limit: 30 }, calls: [], usage: { [me]: { [new Date().toISOString().slice(0, 10)]: { count: 1, cost: 0.5 } } } },
+    remote: { ...exercises, [root + "admins/" + me]: true, [root + "people/maria1"]: someone, [root + `users/${me}/programs/p1`]: { id: "p1", name: "Верх", items: [{ exerciseId: "e0", sets: 3 }] } } });
+  const food = page.locator("#page-food"), admin = page.locator("#page-admin"), app = page.locator("#app"), day = page.locator(".fd-days h2");
+  await page.goto("https://fitness.invalid/index.html");
+  await page.locator("#splash").waitFor({ state: "detached" });
+  await page.evaluate(() => { window.sameDocument = true; });
+  assert.equal(await page.locator("#nav a").count(), 5, "no extra tabs");
+  await page.locator('#nav a[data-route="exercises"]').tap();
+  await page.locator("#view .pg-row").nth(20).waitFor();
+  await page.waitForTimeout(800); // появление раздела закончилось
+  await page.evaluate(() => scrollTo(0, 700));
+  const from = await page.evaluate(() => scrollY);
+  assert.ok(from > 300, String(from));
+
+  // Кнопка «Еда» сверху; под ней остаётся живой раздел с той же прокруткой.
+  const back = async () => { await app.waitFor(); assert.deepEqual([await food.isVisible(), await admin.isVisible()], [false, false]); };
+  await page.locator("#food-btn").tap();
+  await page.locator(".fd-summary").waitFor();
+  assert.equal(await app.isVisible(), false);
+  assert.equal(await page.evaluate(() => scrollY), 0);
+  await button("Предыдущий день").tap();
+  await day.getByText("Вчера").waitFor();
+  await button("Настройки").tap();
+  await rowOf("Управление").tap();
+  await admin.getByText("Мария").waitFor();
+  await page.goBack(); // системная кнопка «Назад»
+  await day.getByText("Вчера").waitFor(); // тот же день
+  await sheetsClosed();
+  await page.goBack();
+  await back();
+  assert.equal(await page.evaluate(() => Math.round(scrollY)), Math.round(from), "the same place in the list");
+  assert.equal(await page.locator("#nav a.active").getAttribute("data-route"), "exercises");
+  await page.locator("#food-btn").tap();
+  await day.getByText("Сегодня").waitFor(); // заново — снова сегодня
+  const link = page.getByRole("link", { name: "К тренировкам" });
+  await link.evaluate(el => { el.click(); el.click(); }); // двойное нажатие — всё равно один шаг
+  await back();
+  assert.equal(await page.locator("#nav a.active").getAttribute("data-route"), "exercises");
+
+  // Из настроек «Управление» возвращает в настройки, и под ними тот же раздел.
+  await page.locator("#settings-btn").tap();
+  await page.getByText("Люди, тренировки и расходы").tap();
+  await admin.getByText("Мария").waitFor();
+  await page.goBack();
+  await page.getByText("Люди, тренировки и расходы").waitFor();
+  await closeSheet();
+  await sheetsClosed();
+  await back();
+  assert.equal(await page.evaluate(() => window.sameDocument), true, "nothing was loaded anew");
+
+  // База, сервер ключа и сервер входа молчат: всё, что видели в прошлый раз, на экране сразу.
+  await page.route("https://food.invalid/**", () => {});
+  await page.evaluate(() => { sessionStorage.silent = sessionStorage.slowAuth = "1"; });
+  await page.goto("https://fitness.invalid/index.html#/exercises");
+  await page.reload();
+  await page.locator("#view .pg-row").nth(20).waitFor({ timeout: 2500 });
+  await page.locator("#food-btn").tap();
+  await page.locator(".fd-summary").waitFor({ timeout: 2500 });
+  await page.goto("https://fitness.invalid/admin.html");
+  await admin.getByText("Мария").waitFor({ timeout: 2500 });
+  assert.deepEqual((await admin.locator(".fd-value").allTextContents()).map(v => v.replace(/\s/g, " ")), ["0,50 $", "0,50 $", "OpenRouter"]);
+  assert.deepEqual(errors, []);
 }
 
 /** Итоги недели и запуск с иконки. */
@@ -889,7 +956,7 @@ async function plan(browser) {
     [meta + "settings"]: { id: "settings", lang: "ru", defaultUnit: "kg", restSec: 95, bodyweightKg: 78.9 },
     ...Object.fromEntries([2, 9, 16, 27].map(ago => [root + `users/${me}/sessions/s${ago}`, { id: "s" + ago, status: "done", startedAt: noon - ago * DAY + 36e5, durationMin: 60, programName: "Всё тело" }])) };
   const { page, errors, button, rowOf, settings, other, closeSheet, sheetsClosed, shot, noOverflow } = await open(browser, "plan", { remote: start });
-  const saved = id => page.evaluate(p => remoteRead(p), meta + id), offer = page.locator("#view button.fd-row").filter({ hasText: "Цель по вашим записям" });
+  const saved = id => page.evaluate(p => remoteRead(p), meta + id), offer = page.locator("#food-view button.fd-row").filter({ hasText: "Цель по вашим записям" });
   const kcal = page.getByLabel("Калории"), text = async () => (await page.locator(".fd-plan").innerText()).replace(/\s+/g, " ").trim(), byHand = () => page.getByText("Вписать вручную").tap();
   const pressed = () => page.locator('.fd-aims [aria-pressed="true"]').allTextContents();
   await button("Задать цель").waitFor(); // цели нет: одной кнопки достаточно
@@ -949,7 +1016,7 @@ async function plan(browser) {
   const later = kcalNow => page.evaluate(([p, v, at]) => { remoteWrite(p, { ...remoteRead(p), kcal: v, at }); localStorage.setItem("fitness:tester1:food:planSeen", String(at)); }, [meta + "foodGoals", kcalNow, Date.now() - 21 * DAY]);
   await later(lose + 150);
   await page.reload();
-  const update = page.locator("#view button.fd-row").filter({ hasText: "Уточнить цель" });
+  const update = page.locator("#food-view button.fd-row").filter({ hasText: "Уточнить цель" });
   await update.getByText(`${lose} ккал`).waitFor();
   await shot("3-update");
   await update.tap();
@@ -1056,7 +1123,7 @@ async function plan(browser) {
   await sheetsClosed();
 
   // Совсем новый человек: вес спрашиваем здесь же, и он попадает в общий журнал.
-  await page.evaluate(p => { for (const id of ["foodGoals", "bodyweight"]) remoteWrite(p + id, null); const s = remoteRead(p + "settings"); delete s.bodyweightKg; remoteWrite(p + "settings", s); }, meta);
+  await page.evaluate(p => { for (const id of ["foodGoals", "bodyweight"]) remoteWrite(p + id, null); const s = remoteRead(p + "settings"); delete s.bodyweightKg; remoteWrite(p + "settings", s); for (const k of ["bodyweight", "cache:meta"]) localStorage.removeItem("fitness:tester1:" + k); }, meta);
   await page.reload();
   await button("Задать цель").tap();
   await button("Держать вес").tap();
@@ -1373,9 +1440,9 @@ async function connection(browser, name) {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
     // node tests/food.browser.cjs diary — только один сценарий
-    const only = process.argv[2], scenarios = { diary, guest, owner, week, plan, advice, ...Object.fromEntries(Object.keys(KEYS).map(name => [name, b => connection(b, name)])) };
+    const only = process.argv[2], scenarios = { diary, guest, owner, single, week, plan, advice, ...Object.fromEntries(Object.keys(KEYS).map(name => [name, b => connection(b, name)])) };
     const parts = await Promise.allSettled(Object.entries(scenarios).filter(([name]) => !only || name === only).map(([, run]) => run(browser)));
     for (const p of parts) if (p.status === "rejected") { console.error(p.reason); process.exitCode = 1; }
-    if (!process.exitCode) console.log("Chrome: food diary, photo, text, background counting, shared key, week, goal advice, check with the AI, body weight, shortcuts, OpenRouter, Google and Claude passed");
+    if (!process.exitCode) console.log("Chrome: food diary, photo, text, background counting, shared key, week, goal advice, check with the AI, body weight, shortcuts, one app without reloads, OpenRouter, Google and Claude passed");
   } finally { await browser.close(); }
 })();

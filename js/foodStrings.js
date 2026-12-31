@@ -5,7 +5,7 @@ const RU = {
   page: "Еда", back: "К тренировкам",
   menuTitle: "Еда", menuSub: "Калории по фото",
   loading: "Загрузка…", loadError: "Не удалось открыть дневник. Проверьте интернет и попробуйте ещё раз.",
-  login: "Войдите в аккаунт, чтобы вести дневник питания.", loginBtn: "Войти", reload: "Попробовать снова",
+  reload: "Попробовать снова",
 
   today: "Сегодня", yesterday: "Вчера", prevDay: "Предыдущий день", nextDay: "Следующий день",
   kcal: "ккал", g: "г", calories: "Калории", protein: "Белки", fat: "Жиры", carbs: "Углеводы",
@@ -81,7 +81,7 @@ const RU = {
   spend: "Расходы на «Еду»", counts: n => `${n} ${plural(n, "расчёт", "расчёта", "расчётов")}`, spentAll: "Всего", spentNone: "Пока ничего не потрачено.", spentHint: "Справа расходы за этот месяц.",
   spentNote: date => `Только расчёты по общему ключу. Учёт идёт с ${date}.`,
   goBack: "Назад", adminOpen: "Открыть",
-  adminLogin: "Войдите в аккаунт владельца приложения.", adminOnly: "Эта страница только для владельца приложения.", adminLeave: "Вернуться в приложение",
+  adminOnly: "Эта страница только для владельца приложения.", adminLeave: "Вернуться в приложение",
 
   aiTitle: "Расчёт калорий", more: "Дополнительно", serviceLabel: "Сервис", keyLabel: name => `Ключ ${name}`, keySaved: tail => `Сохранён, …${tail}`,
   keyHelp: {
@@ -125,7 +125,7 @@ const EN = {
   page: "Food", back: "Back to workouts",
   menuTitle: "Food", menuSub: "Calories from a photo",
   loading: "Loading…", loadError: "The diary could not be opened. Check your connection and try again.",
-  login: "Sign in to keep a food diary.", loginBtn: "Sign in", reload: "Try again",
+  reload: "Try again",
 
   today: "Today", yesterday: "Yesterday", prevDay: "Previous day", nextDay: "Next day",
   kcal: "kcal", g: "g", calories: "Calories", protein: "Protein", fat: "Fat", carbs: "Carbs",
@@ -201,7 +201,7 @@ const EN = {
   spend: "Food costs", counts: n => `${n} ${n === 1 ? "count" : "counts"}`, spentAll: "Total", spentNone: "Nothing spent yet.", spentHint: "On the right: costs this month.",
   spentNote: date => `Only counts made with the shared key, since ${date}.`,
   goBack: "Back", adminOpen: "Open",
-  adminLogin: "Sign in as the owner of the app.", adminOnly: "This page is only for the owner of the app.", adminLeave: "Back to the app",
+  adminOnly: "This page is only for the owner of the app.", adminLeave: "Back to the app",
 
   aiTitle: "Counting", more: "More options", serviceLabel: "Service", keyLabel: name => `${name} key`, keySaved: tail => `Saved, …${tail}`,
   keyHelp: {

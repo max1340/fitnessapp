@@ -1,9 +1,9 @@
 // Лист «Цель»: похудеть, держать вес или набрать — и сколько для этого калорий в день.
-import { h, clear, sheet, haptic } from "./ui.js";
+import { h, clear, haptic } from "./ui.js";
 import { userUnit, unitLabel, fmtWeight } from "./store.js";
 import { bodyweightToKg } from "./metrics.js";
 import { NUTRIENTS } from "./food.js";
-import { group, numberRow } from "./foodList.js";
+import { group, numberRow, pageSheet } from "./foodList.js";
 import { AIM_IDS, DAY_IDS, SEXES, ageOf, aimKcal, aimOf, isAdult, isHeight, isLight, weeklyChange } from "./foodPlan.js";
 import { foodStrings } from "./foodStrings.js";
 
@@ -78,7 +78,7 @@ export function openGoalSheet({ goals, planOf, kg, fresh, advise, save, onClose 
       ...(p.use ? [h("p", { class: "fd-note" }, p.rough ? S.planRough[p.rough](p.use, p.training) : S.planUse(p.use))] : []));
   }
 
-  const sh = sheet(h("form", { class: "stack fd-form", onsubmit: e => {
+  const sh = pageSheet(h("form", { class: "stack fd-form", onsubmit: e => {
     e.preventDefault();
     if (!next.kcal && (next.aim || !NUTRIENTS.some(k => next[k] || goals[k]))) {
       haptic("error");

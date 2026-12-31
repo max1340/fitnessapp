@@ -9,7 +9,8 @@
       var isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua) || window.innerWidth < 960 ||
         (touch && (/Macintosh/.test(ua) || matchMedia("(hover: none) and (pointer: coarse)").matches));
       window.fitnessDesktop = !isMobile;
-      if (!isMobile && !new URLSearchParams(location.search).has("login")) {
+      // «Еда» и «Управление» на компьютере открываются здесь же.
+      if (!isMobile && !new URLSearchParams(location.search).has("login") && !/^#\/(food|admin)$/.test(location.hash)) {
         location.replace("desktop.html" + location.hash);
       }
     })();
@@ -34,9 +35,10 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700;800&family=Unbounded:wght@600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
-  <link rel="stylesheet" href="styles.css?v=94">
-  <link rel="stylesheet" href="share.css?v=94">
-  <link rel="stylesheet" href="recap.css?v=94">
+  <link rel="stylesheet" href="styles.css?v=95">
+  <link rel="stylesheet" href="share.css?v=95">
+  <link rel="stylesheet" href="recap.css?v=95">
+  <link rel="stylesheet" href="food.css?v=95">
   <script src="js/theme-init.js"></script>
 </head>
 <body>
@@ -57,7 +59,7 @@
     <header class="topbar">
       <h1 id="title">Тренировка</h1>
       <span id="sync" class="sync" hidden></span>
-      <a id="food-btn" class="btn icon" href="food.html" aria-label="Еда" title="Еда" hidden>
+      <a id="food-btn" class="btn icon" href="#/food" aria-label="Еда" title="Еда" hidden>
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3v18M4 3v5a3 3 0 006 0V3M17 21v-7h-3V8c0-3 1.5-5 3-5z"/></svg>
       </a>
       <button id="settings-btn" class="btn icon" type="button" aria-label="Настройки" title="Настройки">
@@ -68,9 +70,19 @@
     <div id="timer-bar" class="timer-bar" role="timer" hidden></div>
     <nav id="nav" class="nav" aria-label="Основная навигация"></nav>
   </div>
+  <!-- Страницы поверх разделов: показывает app.js -->
+  <div id="page-food" class="app-page section-page" hidden>
+    <header class="topbar" id="food-head"></header>
+    <main id="food-view" class="view fd-view"></main>
+    <div id="food-bar" class="fd-bar" hidden></div>
+  </div>
+  <div id="page-admin" class="app-page section-page" hidden>
+    <header class="topbar" id="admin-head"></header>
+    <main id="admin-view" class="view ad-view"></main>
+  </div>
   <div id="sheets"></div>
   <div id="toast" class="toast" role="status" hidden></div>
   <noscript>Для работы приложения нужен JavaScript. / JavaScript is required to run this app.</noscript>
-  <script type="module" src="js/app.js?v=94"></script>
+  <script type="module" src="js/app.js?v=95"></script>
 </body>
 </html>
