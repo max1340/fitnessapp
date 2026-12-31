@@ -2,7 +2,7 @@
 // Сессия хранится SDK в IndexedDB (персистентность по умолчанию); пароль нигде не сохраняется.
 import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
-  getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
+  initializeAuth, indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
   sendPasswordResetEmail, signOut, updateProfile, EmailAuthProvider,
   reauthenticateWithCredential, deleteUser
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
@@ -11,7 +11,9 @@ import { t } from "./i18n.js";
 
 const APP_NAME = "fitness";
 export const app = getApps().some(a => a.name === APP_NAME) ? getApp(APP_NAME) : initializeApp(firebaseConfig, APP_NAME);
-export const auth = getAuth(app);
+// Не getAuth: на телефонах он, прежде чем сообщить о входе, загружает окно входа через Google, а у нас его нет.
+// Хранилища те же, что у getAuth, поэтому прежний вход сохраняется.
+export const auth = initializeAuth(app, { persistence: [indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence] });
 
 export const MIN_PASSWORD_LEN = 8;
 

@@ -21,13 +21,15 @@ async function release(page, name) {
   await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
 }
 const hasWaiting = page => page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => !!r.waiting));
+const cachedTimer = (page, version) => page.evaluate(async v => (await (await caches.open("fitness-shell-" + v)).match("js/timer.js", { ignoreSearch: true })).text(), version);
+const servedTimer = page => page.evaluate(() => fetch("js/timer.js").then(r => r.text()));
 const sameDocument = page => page.evaluate(() => window.sameDocument === true);
 
 test("a new version waits, the offer stays, the button reloads once", async t => {
   const page = await (await app(t, { sw: true }))();
   await controlled(page);
   const loads = await watchReloads(page);
-  await release(page, "v2");
+  await release(page, "v102");
   await page.locator(UPDATE_BTN).waitFor();
   await page.waitForTimeout(1000);
   assert.equal(loads.n, 0);
@@ -37,19 +39,53 @@ test("a new version waits, the offer stays, the button reloads once", async t =>
   // another message must not swallow the offer
   await page.evaluate(() => import("/js/ui.js").then(ui => ui.toast("Сохранено")));
   await page.locator(UPDATE_BTN).waitFor();
-  // the previous worker falls back to the same release as the waiting one
-  const cached = await page.evaluate(async () => (await (await caches.open("fitness-shell-v1")).match("js/timer.js", { ignoreSearch: true })).text());
-  assert.match(cached, /release v2$/);
+  // the previous worker keeps its own complete set of files: old and new modules never mix
+  assert.match(await cachedTimer(page, "v101"), /release v101$/);
   await Promise.all([page.waitForEvent("load"), page.locator(UPDATE_BTN).click()]);
   await page.waitForTimeout(800);
   assert.equal(loads.n, 1);
   assert.equal(await hasWaiting(page), false);
+  assert.match(await servedTimer(page), /release v102$/);
+});
+
+test("files come from the device without asking the server", async t => {
+  const page = await (await app(t, { sw: true }))();
+  await controlled(page);
+  published.requests.length = 0;
+  await page.reload();
+  await page.locator("#splash").waitFor({ state: "detached" });
+  await page.goto(new URL("food.html", page.url()).href);
+  await page.locator("#food-head h1").waitFor();
+  assert.deepEqual(published.requests.filter(p => p !== "/sw.js"), []);
+});
+
+test("workers up to v93 fall back to the same release as the waiting one", async t => {
+  const open = await app(t, { sw: true });
+  published.version = "v93";
+  const page = await open();
+  await controlled(page);
+  await release(page, "v94");
+  await page.locator(UPDATE_BTN).waitFor();
+  assert.match(await cachedTimer(page, "v93"), /release v94$/);
+});
+
+test("the desktop page offers the update too", async t => {
+  const open = await app(t, { sw: true, desktop: true });
+  const page = await open("desktop.html");
+  await page.evaluate(() => navigator.serviceWorker.register("./sw.js")); // normally the sign-in page does it
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+  await page.reload();
+  await page.locator("#desktop-view-container > *").first().waitFor();
+  await release(page, "v102");
+  await Promise.all([page.waitForEvent("load"), page.locator(UPDATE_BTN).click()]);
+  await page.locator("#desktop-view-container > *").first().waitFor();
+  assert.match(await servedTimer(page), /release v102$/);
 });
 
 test("an already waiting version is offered at startup without reloading", async t => {
   const page = await (await app(t, { sw: true }))();
   await controlled(page);
-  await release(page, "v2");
+  await release(page, "v102");
   await page.locator(UPDATE_BTN).waitFor();
   await page.reload();
   const loads = await watchReloads(page);
@@ -65,7 +101,7 @@ test("applying the update in one tab does not reload the others", async t => {
   await controlled(first);
   const second = await open();
   const loads = await watchReloads(second);
-  await release(first, "v2");
+  await release(first, "v102");
   await first.locator(UPDATE_BTN).waitFor();
   await second.locator(UPDATE_BTN).waitFor();
   await Promise.all([first.waitForEvent("load"), first.locator(UPDATE_BTN).click()]);
@@ -80,7 +116,7 @@ test("a worker that skips waiting (v76) does not reload the page", async t => {
   await controlled(page);
   const loads = await watchReloads(page);
   published.legacy = true;
-  await release(page, "v2");
+  await release(page, "v102");
   await page.waitForTimeout(2000);
   assert.equal(loads.n, 0);
   assert.equal(await sameDocument(page), true);
@@ -94,7 +130,7 @@ test("a cancelled rest reminder does not hold the update back", async t => {
     worker.postMessage({ type: "SCHEDULE_REST_NOTIFICATION", endAt: Date.now() + 120000 });
     worker.postMessage({ type: "CANCEL_REST_NOTIFICATION" });
   });
-  await release(page, "v2");
+  await release(page, "v102");
   await page.locator(UPDATE_BTN).waitFor();
   await Promise.all([page.waitForEvent("load"), page.locator(UPDATE_BTN).click()]);
 });

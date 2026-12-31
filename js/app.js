@@ -1,4 +1,4 @@
-import { h, clear, icon, showUndoSnackbar, sheet, toast } from "./ui.js";
+import { h, clear, icon, sheet, toast } from "./ui.js";
 // Новые экспорты берём через пространство имён: при смешанных версиях из кэша отсутствие имени не сломает загрузку.
 import * as ui from "./ui.js";
 import * as food from "./foodServer.js";
@@ -12,6 +12,7 @@ import { applyTheme, openSettings } from "./views/settings.js";
 import * as settingsView from "./views/settings.js";
 import { openAuthScreen } from "./views/auth.js";
 import { initPwa } from "./pwa.js";
+import { watchUpdates } from "./updates.js";
 import * as workout from "./views/workout.js";
 import * as programs from "./views/programs.js";
 import * as exercises from "./views/exercises.js";
@@ -529,36 +530,4 @@ boot().catch(e => {
   window.fitnessBootFailed?.(t("app.bootError", { msg: e.message }));
 });
 
-if ("serviceWorker" in navigator) {
-  const sw = navigator.serviceWorker;
-  let controlled = !!sw.controller, requested = false, reloading = false;
-  const reload = () => { if (!reloading) { reloading = true; location.reload(); } };
-  const offerUpdate = apply => showUndoSnackbar(t("app.updateAvailable"), t("app.updateBtn"), apply, 0);
-
-  // Страница перезагружается только после нажатия кнопки. Новая версия сама вступает в силу при
-  // следующем холодном запуске, когда закрыты все вкладки.
-  sw.addEventListener("controllerchange", () => {
-    if (requested) reload();
-    else if (controlled) offerUpdate(reload); // обновление применила другая вкладка
-    controlled = true;
-  });
-  window.addEventListener("load", () => {
-    sw.register("./sw.js").then(reg => {
-      const offerWaiting = () => offerUpdate(() => {
-        if (!reg.waiting) return reload();
-        requested = true;
-        reg.waiting.postMessage({ type: "SKIP_WAITING" });
-        // Прежний воркер может держать незавершённое событие (таймер отдыха в v76). Если смена
-        // затянулась, не перезагружаем внезапно позже, а предлагаем ещё раз.
-        setTimeout(() => { if (!reloading) { requested = false; offerWaiting(); } }, 10000);
-      });
-      const watch = worker => worker?.addEventListener("statechange", () => {
-        if (worker.state === "installed" && reg.active) offerWaiting();
-      });
-
-      if (reg.waiting && reg.active) offerWaiting();
-      watch(reg.installing);
-      reg.addEventListener("updatefound", () => watch(reg.installing));
-    }).catch(e => console.warn("SW:", e));
-  });
-}
+watchUpdates();

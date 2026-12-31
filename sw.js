@@ -1,12 +1,12 @@
 // Service worker: app shell (precache) + runtime-кэш модулей Firebase с CDN gstatic.
 // Увеличивайте CACHE_VERSION при каждом релизе, чтобы клиенты обновили оболочку.
-const CACHE_VERSION = "v93";
+const CACHE_VERSION = "v94";
 const SHELL_CACHE = "fitness-shell-" + CACHE_VERSION;
 const RUNTIME_CACHE = "fitness-runtime-" + CACHE_VERSION;
 
 const SHELL = [
   "./", "index.html", "desktop.html", "food.html", "admin.html", "styles.css", "recap.css", "desktop.css", "food.css", "manifest.webmanifest", "firebase-config.js",
-  "js/theme-init.js", "js/splash-init.js", "js/app.js", "js/desktopApp.js", "js/shell.js", "js/palette.js", "js/i18n.js", "js/auth.js", "js/db.js", "js/store.js", "js/metrics.js", "js/chart.js", "js/bodyMap.js", "js/timer.js", "js/ui.js", "js/files.js", "js/pwa.js",
+  "js/theme-init.js", "js/splash-init.js", "js/app.js", "js/desktopApp.js", "js/shell.js", "js/palette.js", "js/i18n.js", "js/auth.js", "js/db.js", "js/store.js", "js/metrics.js", "js/chart.js", "js/bodyMap.js", "js/timer.js", "js/ui.js", "js/files.js", "js/pwa.js", "js/updates.js",
   "js/views/auth.js", "js/views/workout.js", "js/views/workoutShare.js", "share.css", "js/views/programs.js", "js/views/exercises.js", "js/views/progress.js",
   "js/recap.js", "js/recapStrings.js", "js/views/recap.js", "js/backups.js", "js/views/recovery.js", "js/views/history.js", "js/views/settings.js", "js/views/entryCard.js", "js/views/desktopViews.js",
   // vendor/anthropic.js сюда не входит: он нужен только вместе с сетью и докачивается при первом фото
@@ -24,7 +24,14 @@ const CDN = [
 self.addEventListener("install", event => {
   event.waitUntil((async () => {
     const shell = await caches.open(SHELL_CACHE);
-    await shell.addAll(SHELL.map(u => new Request(u, { cache: "reload" })));
+    // Файлы берутся из этого кэша до следующего релиза, поэтому набор должен быть целым и свежим:
+    // метка версии в адресе обходит копию, которую CDN мог сохранить до публикации.
+    // Не пришёл хотя бы один файл — установка не удалась, и работает прежняя версия.
+    await Promise.all(SHELL.map(async u => {
+      const res = await fetch(`${u}?${CACHE_VERSION}`, { cache: "reload" });
+      if (!res.ok) throw new Error(`${u}: HTTP ${res.status}`);
+      await shell.put(u, res); // сразу: непрочитанные ответы держали бы соединения, и остальные файлы не пришли бы
+    }));
     const rt = await caches.open(RUNTIME_CACHE);
     await Promise.all(CDN.map(u => rt.add(u).catch(() => {})));
     await refreshOlderShells(shell);
@@ -32,11 +39,13 @@ self.addEventListener("install", event => {
   })());
 });
 
-// Пока этот воркер ждёт, активен прежний: он берёт файлы из сети, а без сети или на медленной — из
-// своего кэша. Кладём и туда файлы новой версии, чтобы старые и новые модули не смешивались.
+// Воркеры до v93 включительно берут файлы из сети, а без сети или на медленной — из своего кэша. Пока новый
+// ждёт, кладём и туда файлы новой версии, чтобы старые и новые модули не смешивались. С v94 воркер отдаёт
+// только свой кэш: он остаётся целым, и трогать его нельзя.
+const LAST_NETWORK_FIRST = 93;
 async function refreshOlderShells(shell) {
   for (const name of await caches.keys()) {
-    if (!name.startsWith("fitness-shell-") || name === SHELL_CACHE) continue;
+    if (!(Number(name.match(/^fitness-shell-v(\d+)$/)?.[1]) <= LAST_NETWORK_FIRST)) continue;
     const old = await caches.open(name);
     for (const request of await shell.keys()) {
       const response = await shell.match(request);
@@ -53,8 +62,11 @@ self.addEventListener("activate", event => {
   })());
 });
 
-async function networkFirst(request, cacheName, fallbackUrl) {
+/** Файл приложения — сразу с устройства. Новые файлы приходят только вместе с новой версией воркера. */
+async function cacheFirst(request, cacheName, fallbackUrl) {
   const cache = await caches.open(cacheName);
+  const cached = await cache.match(request, { ignoreSearch: true });
+  if (cached) return cached;
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 3000);
@@ -63,9 +75,7 @@ async function networkFirst(request, cacheName, fallbackUrl) {
     if (res && res.ok) cache.put(request, res.clone());
     return res;
   } catch {
-    return (await cache.match(request, { ignoreSearch: true })) ||
-           (fallbackUrl && (await cache.match(fallbackUrl))) ||
-           Response.error();
+    return (fallbackUrl && (await cache.match(fallbackUrl))) || Response.error();
   }
 }
 
@@ -90,10 +100,10 @@ self.addEventListener("fetch", event => {
   if (url.origin === self.location.origin) {
     if (req.mode === "navigate") {
       const fallback = url.pathname.includes("desktop") ? "desktop.html" : "index.html";
-      event.respondWith(networkFirst(req, SHELL_CACHE, fallback));
+      event.respondWith(cacheFirst(req, SHELL_CACHE, fallback));
       return;
     }
-    event.respondWith(networkFirst(req, SHELL_CACHE));
+    event.respondWith(cacheFirst(req, SHELL_CACHE));
   } else if (url.hostname === "www.gstatic.com" && url.pathname.startsWith("/firebasejs/")) {
     event.respondWith(staleWhileRevalidate(req, RUNTIME_CACHE));
   }

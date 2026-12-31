@@ -27,13 +27,14 @@ export const MIN_PASSWORD_LEN = 8, waitForInitialAuth = async () => ({ uid: "tes
 `;
 
 /** What the server publishes; the update tests change it. */
-export const published = { version: "v1", legacy: false };
+export const published = { version: "v101", legacy: false, requests: [] };
 let server, browser, url;
 
 before(async () => {
   server = http.createServer((req, res) => {
     let path = new URL(req.url, "http://x").pathname;
     if (path === "/") path = "/index.html";
+    published.requests.push(path);
     if (!/^\/(js\/(views\/)?|icons\/)?[\w.-]+\.(js|html|css|webmanifest|svg|png)$/.test(path)) { res.writeHead(404); return res.end(); }
     res.setHeader("Content-Type", TYPES[path.slice(path.lastIndexOf("."))]);
     res.setHeader("Cache-Control", "no-store");
@@ -54,9 +55,9 @@ before(async () => {
 });
 after(async () => { await browser?.close(); server?.close(); });
 
-export async function app(t, { sw = false } = {}) {
-  Object.assign(published, { version: "v1", legacy: false });
-  const context = await browser.newContext({
+export async function app(t, { sw = false, desktop = false } = {}) {
+  Object.assign(published, { version: "v101", legacy: false, requests: [] });
+  const context = await browser.newContext(desktop ? { viewport: { width: 1280, height: 800 }, locale: "ru-RU" } : {
     viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "ru-RU",
     serviceWorkers: sw ? "allow" : "block",
     userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36"
@@ -69,6 +70,7 @@ export async function app(t, { sw = false } = {}) {
     page.setDefaultTimeout(6000);
     page.on("pageerror", e => errors.push(e.message));
     await page.goto(url + hash);
+    if (desktop) { await page.locator("#desktop-view-container > *").first().waitFor(); return page; }
     await page.locator("#nav a").first().waitFor();
     await page.locator("#splash").waitFor({ state: "detached" });
     return page;

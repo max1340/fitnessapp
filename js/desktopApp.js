@@ -12,6 +12,7 @@ import { sharedState } from "./shell.js";
 import * as food from "./foodServer.js";
 import { openPalette, initHotkeys } from "./palette.js";
 import { applyTheme } from "./views/settings.js";
+import { watchUpdates } from "./updates.js";
 import {
   renderDesktopPrograms,
   renderDesktopExercises,
@@ -304,6 +305,7 @@ async function bootDesktop() {
   });
 }
 
+watchUpdates({ install: false });
 window.fitnessStarted = true;
 bootDesktop().catch(err => {
   console.error(err);
