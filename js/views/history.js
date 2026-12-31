@@ -1,8 +1,8 @@
-import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtShortDate, toLocalInput, fromLocalInput, parseNum, icon, iconBtn, haptic } from "../ui.js";
-import { state, fmtWeight, getExercise } from "../store.js";
+import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtGroup, toLocalInput, fromLocalInput, parseNum, icon, iconBtn, haptic } from "../ui.js";
+import { state, getExercise, unitLabel, userUnit } from "../store.js";
 import { saveCsv } from "../files.js";
 import { editHistory } from "./recovery.js";
-import { sessionStats } from "../metrics.js";
+import { sessionStats, fromKg } from "../metrics.js";
 import { entryCard } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
 import { buildEntry, showSummary, openSessionShare } from "./workout.js";
@@ -10,22 +10,32 @@ import { availableRecapYears, recapCard } from "./recap.js";
 import { recapSeason } from "../recap.js";
 import { t, isEn } from "../i18n.js";
 
+const two = n => String(n).padStart(2, "0");
 function dayKey(ts) {
   const d = new Date(ts);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 }
+const keyDate = key => { const [y, m, d = 1] = key.split("-").map(Number); return new Date(y, m - 1, d); };
 
 const PAGE = 30;
 // Состояние экрана живёт вне mount: переживает синхронизацию и переход на другую вкладку.
-const view = { uid: null, query: "", program: "", period: "", shown: PAGE, day: null };
+const EMPTY = { query: "", program: "", period: "", shown: PAGE, day: null, month: null, filtersOpen: false };
+const view = { uid: null, ...EMPTY };
 
 const norm = text => String(text || "").normalize("NFC").toLowerCase().replace(/ё/g, "е");
-const monthKey = ts => dayKey(ts).slice(0, 7);
+const intl = opts => new Intl.DateTimeFormat(isEn() ? "en-US" : "ru-RU", opts);
 function monthTitle(ts) {
   const d = new Date(ts);
-  const name = new Intl.DateTimeFormat(isEn() ? "en-US" : "ru-RU", { month: "long" }).format(d);
+  const name = intl({ month: "long" }).format(d);
   return `${name[0].toUpperCase()}${name.slice(1)} ${d.getFullYear()}`;
 }
+/** «29 декабря, вторник»; у прошлых лет — с годом. */
+function dayTitle(ts, year = new Date(ts).getFullYear() !== new Date().getFullYear()) {
+  const d = new Date(ts);
+  return `${intl({ day: "numeric", month: "long", ...(year ? { year: "numeric" } : {}) }).format(d).replace(/\s?г\.$/, "")}, ${intl({ weekday: "long" }).format(d)}`;
+}
+const doneSets = s => (s.entries || []).reduce((n, e) => n + (e.sets || []).filter(x => x.done && !x.isWarmup).length, 0);
+const volume = s => fmtGroup(fromKg(sessionStats(s).volume || 0, userUnit()));
 
 /** Что ищем и по чему фильтруем у одной тренировки. */
 function indexSession(s) {
@@ -35,162 +45,79 @@ function indexSession(s) {
     if (e.skipped && !(e.sets || []).some(x => x.done)) continue;
     names.push(e.exerciseName, getExercise(e.exerciseId)?.name);
   }
-  return { s, program, month: monthKey(s.startedAt), text: norm(names.filter(Boolean).join("\n")) };
+  const day = dayKey(s.startedAt);
+  return { s, program, day, month: day.slice(0, 7), text: norm(names.filter(Boolean).join("\n")) };
 }
 
 /**
- * 12-недельная календарная сетка активности (Пн–Вс × 12 недель).
- * matchIds — тренировки, прошедшие фильтры (null, если фильтров нет): дни без них приглушаются.
+ * Календарь месяца. Дни с тренировками — кружки; если включены фильтры, дни без совпадений приглушены.
+ * matched — Set подходящих тренировок (null, если фильтров нет).
  */
-function buildHeatmap(doneItems, onOpenSession, matchIds) {
-  const WEEKS = 12;
+function monthCalendar({ index, matched, month, selected, onMonth, onDay }) {
   const byDay = new Map();
-  for (const s of doneItems) {
-    const k = dayKey(s.startedAt);
-    if (!byDay.has(k)) byDay.set(k, []);
-    byDay.get(k).push(s);
+  for (const x of index) if (x.month === month) byDay.set(x.day, [...(byDay.get(x.day) || []), x]);
+  const first = keyDate(month), today = dayKey(Date.now());
+  const shift = by => dayKey(new Date(first.getFullYear(), first.getMonth() + by, 1)).slice(0, 7);
+  const oldest = index[index.length - 1]?.month || month;
+  const newest = [today.slice(0, 7), index[0]?.month || ""].sort().pop();
+  const arrow = (ico, label, target, off) => h("button", {
+    class: "btn icon pg-ghost cal-" + ico, type: "button", "aria-label": label, disabled: off, onclick: () => onMonth(target)
+  }, icon(ico === "prev" ? "chevronLeft" : "chevronRight", 19));
+
+  const monday = new Date(2024, 0, 1); // понедельник
+  const grid = h("div", { class: "cal-grid" },
+    Array.from({ length: 7 }, (_, i) => h("small", {}, intl({ weekday: "short" }).format(new Date(2024, 0, monday.getDate() + i)))),
+    Array.from({ length: (first.getDay() + 6) % 7 }, () => h("i", {})));
+  const days = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate();
+  for (let d = 1; d <= days; d++) {
+    const key = `${month}-${two(d)}`, list = byDay.get(key) || [];
+    const off = list.length && matched && !list.some(x => matched.has(x.s));
+    grid.append(h("button", {
+      type: "button", dataset: { day: key },
+      class: "cal-day" + (list.length ? " has" : "") + (off ? " off" : "") + (key === selected ? " sel" : "") + (key === today ? " today" : ""),
+      disabled: key > today && !list.length,
+      "aria-pressed": String(key === selected),
+      "aria-label": t("history.cellAria", { date: fmtDate(keyDate(key).getTime()), count: list.length }),
+      onclick: () => onDay(key)
+    }, h("span", {}, String(d))));
   }
-
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  const todayKey = dayKey(now.getTime());
-  // Понедельник текущей недели (Пн = 0 ... Вс = 6)
-  const dow = (now.getDay() + 6) % 7;
-  const curMon = new Date(now);
-  curMon.setDate(now.getDate() - dow);
-  const startMon = new Date(curMon);
-  startMon.setDate(curMon.getDate() - (WEEKS - 1) * 7);
-
-  const caption = h("div", { class: "heat-caption muted small" }, t("history.tapDay"));
-  const grid = h("div", { class: "heat-grid" });
-  const daysLabels = h("div", { class: "heat-days" },
-    h("span", {}, t("history.mon")), h("span", {}, ""), h("span", {}, t("history.wed")), h("span", {}, ""), h("span", {}, t("history.fri")), h("span", {}, ""), h("span", {}, t("history.sun")));
-
-  // Месяцы над колонками
-  const monthsRow = h("div", { class: "heat-months" });
-  let lastMonth = -1;
-  const monthNamesRu = ["Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"];
-  const monthNamesEn = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const monthNames = isEn() ? monthNamesEn : monthNamesRu;
-
-  let count12w = 0;
-  let match12w = 0;
-  let selectedCell = null;
-
-  for (let w = 0; w < WEEKS; w++) {
-    const colMon = new Date(startMon);
-    colMon.setDate(startMon.getDate() + w * 7);
-    const m = colMon.getMonth();
-    const showMonth = (w === 0 || m !== lastMonth);
-    lastMonth = m;
-    monthsRow.append(h("span", { class: "heat-month" }, showMonth ? monthNames[m] : ""));
-
-    const col = h("div", { class: "heat-col" });
-    for (let d = 0; d < 7; d++) {
-      const cellDate = new Date(startMon);
-      cellDate.setDate(startMon.getDate() + w * 7 + d);
-      const ts = cellDate.getTime();
-      const k = dayKey(ts);
-      const isFuture = ts > now.getTime();
-      const sessions = byDay.get(k) || [];
-      if (!isFuture && sessions.length) count12w += sessions.length;
-      const matched = matchIds ? sessions.filter(s => matchIds.has(s.id)).length : sessions.length;
-      if (!isFuture) match12w += matched;
-
-      let cellVol = 0;
-      for (const s of sessions) cellVol += (sessionStats(s).volume || 0);
-      let lvlCls = "";
-      if (sessions.length) {
-        if (cellVol >= 8000) lvlCls = " lvl-3";
-        else if (cellVol >= 3000) lvlCls = " lvl-2";
-        else lvlCls = " lvl-1";
-      }
-
-      const select = () => {
-          view.day = k;
-          if (selectedCell) selectedCell.classList.remove("sel");
-          selectedCell = cell;
-          cell.classList.add("sel");
-          clear(caption);
-          if (!sessions.length) {
-            caption.append(h("div", { class: "heat-selected-box" },
-              h("strong", {}, fmtDate(ts)),
-              h("span", { class: "muted small", style: "display:block; margin-top:2px" }, t("history.noWorkoutsOnDate", { date: "" }).replace(/^[\s·—]+/, ""))
-            ));
-          } else {
-            const dayCards = sessions.map(s => {
-              const st = sessionStats(s);
-              return h("button", {
-                class: "heat-session-pill",
-                type: "button",
-                onclick: () => onOpenSession(s)
-              },
-                h("span", { class: "heat-sess-name" }, s.programName),
-                h("span", { class: "heat-sess-meta" }, fmtWeight(st.volume, 0)),
-                icon("chevronRight", 14)
-              );
-            });
-            caption.append(h("div", { class: "heat-selected-box" },
-              h("strong", {}, fmtDate(ts)),
-              h("div", { class: "heat-sessions-list", style: "margin-top:6px" }, ...dayCards)
-            ));
-          }
-      };
-
-      const cell = h("button", {
-        type: "button",
-        class: "heat-cell" + (sessions.length ? ` active${lvlCls}` : "") + (sessions.length && !matched ? " off" : "") + (k === todayKey ? " today" : "") + (isFuture ? " future" : ""),
-        disabled: isFuture,
-        title: `${fmtDate(ts)}: ${sessions.length} ${isEn() ? (sessions.length === 1 ? "workout" : "workouts") : "трен."}`,
-        "aria-label": t("history.cellAria", { date: fmtDate(ts), count: sessions.length }),
-        onclick: select
-      });
-      if (view.day === k && !isFuture) select();
-      col.append(cell);
-    }
-    grid.append(col);
-  }
-
-  const legend = h("div", { class: "heat-legend" },
-    h("small", { class: "muted" }, t("history.less")),
-    h("span", { class: "heat-cell active lvl-1" }),
-    h("span", { class: "heat-cell active lvl-2" }),
-    h("span", { class: "heat-cell active lvl-3" }),
-    h("small", { class: "muted" }, t("history.more"))
-  );
-
-  return h("section", { class: "panel heat-panel" },
-    h("div", { class: "panel-head" },
-      h("h2", { class: "section" }, t("history.activity12w")),
-      h("small", { class: "muted" }, matchIds
-        ? t("history.count12wFiltered", { match: match12w, count: count12w })
-        : t("history.count12w", { count: count12w }))),
-    h("div", { class: "heat-outer" },
-      h("div", { class: "heat-wrap-top" }, h("div", { class: "heat-days-spacer" }), monthsRow),
-      h("div", { class: "heat-wrap" }, daysLabels, grid)
-    ),
-    legend,
-    caption
-  );
+  return h("section", { class: "pg-card cal" },
+    h("div", { class: "cal-head" },
+      h("h3", { "aria-live": "polite" }, monthTitle(first.getTime())),
+      arrow("prev", t("history.prevMonth"), shift(-1), month <= oldest),
+      arrow("next", t("history.nextMonth"), shift(1), month >= newest)),
+    grid);
 }
 
 function openEditor(original) {
   const s = JSON.parse(JSON.stringify(original));
   let dirty = false;
+  const u = unitLabel(userUnit());
+  const totals = h("section", { class: "pg-card" });
+  const paintTotals = () => {
+    const sets = doneSets(s), min = parseNum(dur.value);
+    const figure = (value, label) => h("div", {}, h("strong", {}, value), h("small", {}, label));
+    totals.replaceChildren(h("div", { class: "pg-tri pg-tri-flat" },
+      figure(min > 0 ? String(Math.round(min)) : "—", t("history.figMinutes", { n: Math.round(min || 0) })),
+      figure(String(sets), t("progress.figSets", { n: sets })),
+      figure(volume(s), t("history.figVolume", { u }))));
+  };
+  const changed = () => { dirty = true; paintTotals(); };
   const when = h("input", { type: "datetime-local", value: toLocalInput(s.startedAt), "aria-label": t("history.startAria") });
-  const dur = h("input", { type: "text", inputmode: "numeric", value: s.durationMin ?? "", placeholder: t("history.durPlaceholder"), "aria-label": t("history.durAria") });
-  when.addEventListener("input", () => (dirty = true));
-  dur.addEventListener("input", () => (dirty = true));
-  const box = h("div", { class: "stack" });
+  const dur = h("input", { type: "text", inputmode: "numeric", value: s.durationMin ?? "", placeholder: "—", "aria-label": t("history.durAria") });
+  when.addEventListener("input", changed);
+  dur.addEventListener("input", changed);
+  const box = h("div", { class: "stack pg-stack hist-entries" });
   const paint = () => {
     clear(box);
     s.entries.forEach((e, i) => box.append(entryCard(e, {
       index: i, count: s.entries.length, reorder: false, collapsible: false,
-      onChange: () => (dirty = true), rerender: paint,
-      onRemove: () => { s.entries.splice(i, 1); dirty = true; paint(); }
+      onChange: changed, rerender: paint,
+      onRemove: () => { s.entries.splice(i, 1); changed(); paint(); }
     })));
   };
   paint();
+  paintTotals();
   const applyHeaderFields = () => {
     const tm = fromLocalInput(when.value);
     if (isFinite(tm)) s.startedAt = tm;
@@ -205,79 +132,100 @@ function openEditor(original) {
     dirty = false;
     haptic("success"); sh.close(); toast(t("history.savedToast"));
   };
-  const sh = sheet(h("div", { class: "stack" },
-    h("div", { class: "hist-open-head" },
-      h("div", { class: "hist-open-title-row" },
-        h("strong", { class: "hist-open-prog" }, s.programName),
-        h("span", { class: "ex-group-badge" }, fmtWeight(sessionStats(s).volume, 0))),
-      h("div", { class: "row gap hist-open-actions" },
-        h("button", {
-          class: "btn primary small grow",
-          type: "button",
-          onclick: () => { applyHeaderFields(); openSessionShare(s); }
-        }, icon("share", 16), t("workout.shareBtn")),
-        h("button", {
-          class: "btn small grow",
-          type: "button",
-          onclick: () => { applyHeaderFields(); showSummary(s); }
-        }, t("history.openSummaryBtn"))
-      )
-    ),
-    h("div", { class: "row gap" },
-      h("label", { class: "field grow" }, h("span", {}, t("history.startLabel")), when),
-      h("label", { class: "field", style: "width: 80px; flex: none;" }, h("span", {}, t("history.minutesLabel")), dur)),
+  const openMenu = () => {
+    const menu = sheet(h("div", { class: "live-options" },
+      h("button", {
+        type: "button", class: "live-destructive", onclick: async () => {
+          menu.close();
+          if (await confirmDialog(t("history.deleteConfirm"), { ok: t("common.delete"), danger: true }) && await editHistory(original)) {
+            dirty = false;
+            sh.close();
+          }
+        }
+      }, icon("trash", 20), t("history.deleteBtn"))), { title: s.programName });
+  };
+  const sh = sheet(h("div", { class: "stack pg-stack" },
+    totals,
+    h("div", { class: "pg-list" },
+      h("label", { class: "pg-row pg-one pg-input-row" }, h("span", { class: "pg-main" }, t("history.startLabel")), when),
+      h("label", { class: "pg-row pg-one pg-input-row" }, h("span", { class: "pg-main" }, t("history.durLabel")), dur),
+      h("button", { class: "pg-row pg-tap pg-one", type: "button", onclick: () => { applyHeaderFields(); showSummary(s); } },
+        h("span", { class: "pg-main" }, t("history.openSummaryBtn")), icon("chevronRight", 16))),
     box,
-    h("button", { class: "btn block", type: "button", onclick: () => pickExercise(ex => { s.entries.push({ ...buildEntry(ex, s.programId, s.entries.length), extra: true }); dirty = true; paint(); }, { multi: true }) }, t("workout.addExerciseBtn")),
-    h("button", { class: "btn primary block", type: "button", onclick: save }, t("common.save")),
-    h("button", { class: "btn block", type: "button", onclick: async () => { if (await confirmDialog(t("history.deleteConfirm"), { ok: t("common.delete"), danger: true })) { if (await editHistory(original)) { dirty = false; sh.close(); } } } }, t("history.deleteBtn"))),
-    {
-      title: fmtDate(s.startedAt), full: true,
-      beforeClose: () => (!dirty ? true : confirmDialog(t("common.unsavedConfirm"), { ok: t("common.close"), cancel: t("common.stay"), danger: true }))
-    });
+    h("button", {
+      class: "pg-add", type: "button",
+      onclick: () => pickExercise(ex => { s.entries.push({ ...buildEntry(ex, s.programId, s.entries.length), extra: true }); changed(); paint(); }, { multi: true })
+    }, icon("plus", 18), t("builder.addExDashed")),
+    h("div", { class: "pg-foot" }, h("button", { class: "btn primary", type: "button", onclick: save }, t("common.save")))), {
+    title: s.programName, sub: dayTitle(s.startedAt, true), cls: "page-sheet", full: true, bodyClass: "pg-foot-body",
+    actions: [iconBtn("share", t("workout.shareBtn"), () => { applyHeaderFields(); openSessionShare(s); }),
+      iconBtn("more", t("common.actions"), openMenu, "pg-dots")],
+    beforeClose: () => (!dirty ? true : confirmDialog(t("common.unsavedConfirm"), { ok: t("common.close"), cancel: t("common.stay"), danger: true }))
+  });
 }
 
-function sessionCard(s) {
-  const st = sessionStats(s);
-  const sets = (s.entries || []).reduce((n, e) => n + e.sets.filter(x => x.done && !x.isWarmup).length, 0);
-  return h("div", { class: "list-item" },
-    h("button", { class: "card-main grow", type: "button", onclick: () => openEditor(s) },
-      h("strong", {}, s.programName),
-      h("small", { class: "muted" }, `${fmtDate(s.startedAt, true)} · ${s.durationMin ?? "?"} ${t("workout.minUnit")}`),
-      h("small", { class: "muted" }, t("history.cardSetsVol", { sets, vol: fmtWeight(st.volume, 0) }))),
-    iconBtn("share", t("history.summaryBtnAria"), () => showSummary(s)),
-    iconBtn("trash", t("history.deleteBtn"), async () => {
-      if (await confirmDialog(t("history.deleteItemConfirm", { name: s.programName, date: fmtDate(s.startedAt) }), { ok: t("common.delete"), danger: true })) {
-        if (await editHistory(s)) toast(t("workout.deletedToast"));
-      }
-    }));
+function openSessionMenu(s) {
+  const act = fn => () => { menu.close(); fn(); };
+  const menu = sheet(h("div", { class: "live-options" },
+    h("button", { type: "button", onclick: act(() => openSessionShare(s)) }, icon("share", 20), t("workout.shareBtn")),
+    h("button", { type: "button", onclick: act(() => showSummary(s)) }, icon("chart", 20), t("history.openSummaryBtn")),
+    h("button", {
+      type: "button", class: "live-destructive", onclick: act(async () => {
+        if (await confirmDialog(t("history.deleteItemConfirm", { name: s.programName, date: fmtDate(s.startedAt) }), { ok: t("common.delete"), danger: true })) {
+          if (await editHistory(s)) toast(t("workout.deletedToast"));
+        }
+      })
+    }, icon("trash", 20), t("history.deleteBtn"))), { title: s.programName, sub: dayTitle(s.startedAt) });
 }
+
+function sessionRow(s) {
+  const d = new Date(s.startedAt);
+  return h("div", { class: "pg-row hist-row" },
+    h("button", { class: "pg-tap hist-open", type: "button", onclick: () => openEditor(s) },
+      h("span", { class: "hist-date" }, h("strong", {}, String(d.getDate())), h("small", {}, intl({ weekday: "short" }).format(d))),
+      h("span", { class: "pg-main" },
+        h("strong", {}, s.programName),
+        h("small", {}, [s.durationMin ? `${s.durationMin} ${t("workout.minUnit")}` : "", t("common.setsCount", { n: doneSets(s) })].filter(Boolean).join(" · "))),
+      h("span", { class: "pg-val" }, volume(s), h("small", {}, unitLabel(userUnit())))),
+    iconBtn("more", `${t("common.actions")}: ${s.programName}, ${fmtDate(s.startedAt)}`, () => openSessionMenu(s), "pg-dots"));
+}
+
+const heading = (title, side, cls = "") => h("div", { class: "training-heading " + cls }, h("h3", {}, title), side ? h("small", {}, side) : null);
 
 export function mount(root) {
   const userId = state.user?.uid ?? null;
-  if (view.uid !== userId) Object.assign(view, { uid: userId, query: "", program: "", period: "", shown: PAGE, day: null });
+  if (view.uid !== userId) Object.assign(view, EMPTY, { uid: userId });
 
   let items = [];     // все завершённые, новые сверху
   let index = [];
-  let matched = [];
+  let matched = [];   // прошедшие фильтры
+  let listed = [];    // то, что идёт списком под выбранным днём
+  let group = null;
   let optionsKey = "";
 
-  const heat = h("div", {});
+  const calendar = h("div", {});
   const input = h("input", {
     type: "search", class: "hist-search", enterkeyhint: "search", autocomplete: "off",
     placeholder: t("history.searchPlaceholder"), "aria-label": t("history.searchPlaceholder"), value: view.query
   });
   const programSel = h("select", { class: "hist-program", "aria-label": t("history.programFilterAria") });
   const periodSel = h("select", { class: "hist-period", "aria-label": t("history.periodFilterAria") });
-  const filters = h("div", { class: "hist-filters" }, input, programSel, periodSel);
+  const filterBtn = h("button", {
+    class: "pg-filter", type: "button", "aria-label": t("history.filters"),
+    onclick: () => { view.filtersOpen = !view.filtersOpen; paintFilters(); }
+  }, icon("filter", 19));
+  const find = h("div", { class: "pg-find" }, h("label", { class: "pg-search" }, icon("search", 18), input), filterBtn);
+  const filters = h("div", { class: "hist-filters" }, programSel, periodSel);
   const summary = h("div", { class: "hist-summary" });
   const recap = h("div", { class: "hist-recap" });
-  const list = h("div", { class: "list hist-list" });
+  const day = h("div", { class: "stack pg-stack hist-day" });
+  const list = h("div", { class: "stack pg-stack hist-list" });
   const moreBtn = h("button", { class: "btn block hist-more", type: "button", onclick: () => showMore() }, t("history.showMore"));
   const csvBtn = h("button", {
-    class: "btn secondary block csv-export-btn", type: "button",
+    class: "pg-add csv-export-btn", type: "button",
     onclick: () => saveCsv(t("history.csvDownloadedToast"))
-  }, icon("download", 16), t("history.downloadCsvBtn"));
-  root.append(h("div", { class: "stack" }, heat, filters, recap, summary, list, moreBtn, csvBtn));
+  }, icon("download", 17), t("history.downloadCsvBtn"));
+  root.append(h("div", { class: "stack pg-stack" }, find, filters, summary, calendar, recap, day, list, moreBtn, csvBtn));
 
   const isFiltered = () => !!(view.query.trim() || view.program || view.period);
 
@@ -299,10 +247,18 @@ export function mount(root) {
         ...years.map(year => h("optgroup", { label: year },
           h("option", { value: "y:" + year }, t("history.yearOption", { year })),
           months.filter(mo => mo.startsWith(year)).map(mo =>
-            h("option", { value: "m:" + mo }, monthTitle(new Date(+year, +mo.slice(5) - 1, 1).getTime()))))));
+            h("option", { value: "m:" + mo }, monthTitle(keyDate(mo).getTime()))))));
     }
     programSel.value = view.program;
     periodSel.value = view.period;
+  }
+
+  function paintFilters() {
+    const active = !!(view.program || view.period);
+    find.hidden = !items.length;
+    filters.hidden = !items.length || !(view.filtersOpen || active);
+    filterBtn.classList.toggle("on", active);
+    filterBtn.setAttribute("aria-expanded", String(!filters.hidden));
   }
 
   function match() {
@@ -315,31 +271,30 @@ export function mount(root) {
     );
   }
 
-  /** Дописывает карточки matched[from, to) с заголовками месяцев. */
-  function appendCards(from, to) {
+  /** Дописывает строки listed[from, to) с заголовками месяцев. */
+  function appendRows(from, to, dayMonth = null) {
     const perMonth = new Map();
-    for (const x of matched) perMonth.set(x.month, (perMonth.get(x.month) || 0) + 1);
-    for (let i = from; i < Math.min(to, matched.length); i++) {
-      const { s, month } = matched[i];
-      if (month !== matched[i - 1]?.month) {
-        list.append(h("h3", { class: "hist-month" },
-          h("span", {}, monthTitle(s.startedAt)),
-          h("small", {}, t("history.workoutCount", { n: perMonth.get(month) }))));
+    for (const x of listed) perMonth.set(x.month, (perMonth.get(x.month) || 0) + 1);
+    for (let i = from; i < Math.min(to, listed.length); i++) {
+      const { s, month } = listed[i];
+      if (month !== listed[i - 1]?.month) {
+        group = h("div", { class: "pg-list" });
+        list.append(heading(month === dayMonth ? t("history.earlier") : monthTitle(s.startedAt), t("history.workoutCount", { n: perMonth.get(month) }), "hist-month"), group);
       }
-      list.append(sessionCard(s));
+      group.append(sessionRow(s));
     }
-    moreBtn.hidden = matched.length <= view.shown;
+    moreBtn.hidden = listed.length <= view.shown;
   }
 
   function showMore() {
-    if (view.shown >= matched.length) return;
+    if (view.shown >= listed.length) return;
     const from = view.shown;
     view.shown += PAGE;
-    appendCards(from, view.shown);
+    appendRows(from, view.shown);
   }
 
   function resetFilters() {
-    Object.assign(view, { query: "", program: "", period: "" });
+    Object.assign(view, { query: "", program: "", period: "", filtersOpen: false });
     input.value = programSel.value = periodSel.value = "";
     filtersChanged();
   }
@@ -358,24 +313,54 @@ export function mount(root) {
 
   function render() {
     match();
+    paintFilters();
     renderRecap();
     const filtered = isFiltered();
-    clear(heat).append(buildHeatmap(items, openEditor, filtered ? new Set(matched.map(x => x.s.id)) : null));
+    // Пока день не выбран, открыта последняя тренировка; при поиске главное — найденное.
+    const selected = view.day || (filtered ? null : index[0]?.day) || null;
+    const month = view.month || selected?.slice(0, 7) || matched[0]?.month || dayKey(Date.now()).slice(0, 7);
 
-    const resetBtn = () => h("button", { class: "btn small", type: "button", onclick: resetFilters }, t("history.resetFilters"));
+    clear(calendar).append(monthCalendar({
+      index, matched: filtered ? new Set(matched.map(x => x.s)) : null, month, selected,
+      onMonth: target => {
+        const back = target < month;
+        view.month = target;
+        haptic("light");
+        render();
+        const arrows = [...calendar.querySelectorAll(back ? ".cal-prev, .cal-next" : ".cal-next, .cal-prev")];
+        (arrows.find(b => b.classList.contains(back ? "cal-prev" : "cal-next") && !b.disabled) || arrows.find(b => !b.disabled))?.focus({ preventScroll: true });
+      },
+      onDay: key => {
+        Object.assign(view, { day: key, month: key.slice(0, 7), shown: PAGE });
+        haptic("light");
+        render();
+        calendar.querySelector(".cal-day.sel")?.focus({ preventScroll: true });
+      }
+    }));
+
+    const resetBtn = () => h("button", { class: "training-link", type: "button", onclick: resetFilters }, t("history.resetFilters"));
     clear(summary);
     summary.hidden = !filtered || !matched.length;
-    if (!summary.hidden) summary.append(h("small", { class: "muted" }, t("history.workoutCount", { n: matched.length })), resetBtn());
+    if (!summary.hidden) summary.append(h("small", {}, t("history.found", { n: matched.length })), resetBtn());
+
+    clear(day);
+    day.hidden = !selected;
+    if (selected) {
+      const rows = index.filter(x => x.day === selected); // в выбранном дне видны все его тренировки, даже вне фильтра
+      day.append(heading(dayTitle(keyDate(selected).getTime()), "", "hist-day-title"),
+        rows.length ? h("div", { class: "pg-list" }, rows.map(x => sessionRow(x.s))) : h("p", { class: "pg-empty" }, t("history.noneThatDay")));
+    }
 
     clear(list);
-    if (!items.length) list.append(h("p", { class: "empty" }, t("history.empty")));
-    else if (!matched.length) list.append(h("div", { class: "empty hist-empty" }, h("p", {}, t("history.noMatches")), resetBtn()));
-    appendCards(0, view.shown);
-    filters.hidden = csvBtn.hidden = !items.length;
+    listed = filtered || !selected ? matched : matched.filter(x => x.day < selected);
+    if (!items.length) list.append(h("p", { class: "pg-empty" }, t("history.empty")));
+    else if (!matched.length) list.append(h("div", { class: "pg-empty hist-empty" }, h("p", {}, t("history.noMatches")), h("button", { class: "btn", type: "button", onclick: resetFilters }, t("history.resetFilters"))));
+    appendRows(0, view.shown, filtered ? null : selected?.slice(0, 7));
+    csvBtn.hidden = !items.length;
   }
 
   function filtersChanged() {
-    view.shown = PAGE;
+    Object.assign(view, { shown: PAGE, day: null, month: null });
     render();
   }
 

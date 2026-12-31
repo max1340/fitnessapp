@@ -1,63 +1,66 @@
-import { h, clear, sheet, confirmDialog, toast, parseNum, fmtNum, fmtRest, fmtDate, icon, iconBtn, haptic } from "../ui.js";
+import { h, clear, sheet, confirmDialog, toast, parseNum, fmtNum, fmtRest, fmtDate, fmtShortDate, icon, iconBtn, haptic } from "../ui.js";
 import { state, saveExercise, deleteExercise, isExerciseUsed, getExercise, doneSessions, unitLabel, warmupSymbol } from "../store.js";
 import { personalRecords, convertWeight, fromKg, formatNum } from "../metrics.js";
 import { t, getMuscleHints } from "../i18n.js";
 
 export const muscleOptions = () => [...new Set([...getMuscleHints(), ...state.exercises.map(e => e.muscleGroup).filter(Boolean)])];
 
-/** Модальный лист с рекордами и последними выполнениями конкретного упражнения. */
+/** Рекорды и последние выполнения упражнения. */
 export function openExerciseHistory(exerciseId, fallbackName = t("exercises.defaultName"), fallbackUnit = "kg") {
-  const ex = getExercise(exerciseId);
-  const name = ex ? ex.name : fallbackName;
-  const unit = ex ? ex.unit : fallbackUnit;
-  const u = unitLabel(unit);
   const done = doneSessions().sort((a, b) => b.startedAt - a.startedAt);
   const pr = personalRecords(done).get(exerciseId);
   const wSym = warmupSymbol();
+  const body = h("div", { class: "stack pg-stack" });
+  const sub = h("span", {});
 
-  const historyRows = [];
-  for (const s of done) {
-    const entries = (s.entries || []).filter(e => e.exerciseId === exerciseId && (e.sets || []).some(x => x.done));
-    if (!entries.length) continue;
-    const setsText = entries.flatMap(e => (e.sets || []).filter(x => x.done).map(x =>
-      `${x.isWarmup ? `${wSym}: ` : ""}${fmtNum(x.weight ?? 0)} ${unitLabel(e.unit)} × ${x.reps}`
-    )).join("  ·  ");
-    const notes = entries.map(e => e.note).filter(Boolean).join("; ");
-    historyRows.push({ date: s.startedAt, programName: s.programName, setsText, notes });
-    if (historyRows.length >= 8) break;
-  }
+  function paint() {
+    const ex = getExercise(exerciseId);
+    const unit = ex ? ex.unit : fallbackUnit, u = unitLabel(unit);
+    sh.titleEl.textContent = ex ? ex.name : fallbackName;
+    sub.textContent = ex ? [ex.muscleGroup, exerciseMeta(ex)].filter(Boolean).join(" · ") : "";
 
-  const prBlock = pr && (pr.weightKg !== null || pr.e1rmKg !== null)
-    ? h("div", { class: "stats" },
-        h("div", { class: "stat" },
-          h("small", { class: "muted" }, t("exercises.weightPR")),
-          h("strong", {}, pr.weightKg !== null ? `${formatNum(fromKg(pr.weightKg, unit), 1)} ${u}` : "—"),
-          pr.weightDate ? h("small", { class: "muted" }, fmtDate(pr.weightDate)) : null),
-        h("div", { class: "stat" },
-          h("small", { class: "muted" }, t("exercises.bestE1rm")),
-          h("strong", {}, pr.e1rmKg !== null ? `${formatNum(fromKg(pr.e1rmKg, unit), 1)} ${u}` : "—"),
-          pr.e1rmDate ? h("small", { class: "muted" }, fmtDate(pr.e1rmDate)) : null))
-    : h("p", { class: "muted small" }, t("exercises.noPRs"));
+    const record = (label, kg, date) => h("div", { class: "pg-figure" },
+      h("small", {}, label),
+      h("strong", {}, kg !== null ? [formatNum(fromKg(kg, unit), 1), h("em", {}, u)] : "—"),
+      date ? h("small", {}, fmtDate(date)) : null);
+    clear(body);
+    body.append(pr && (pr.weightKg !== null || pr.e1rmKg !== null)
+      ? h("div", { class: "pg-card pg-duo" },
+          record(t("exercises.weightPR"), pr.weightKg, pr.weightDate),
+          record(t("exercises.e1rmLong"), pr.e1rmKg, pr.e1rmDate))
+      : h("p", { class: "pg-hint" }, t("exercises.noPRs")));
+    if (ex?.note) body.append(h("p", { class: "pg-hint" }, ex.note));
 
-  const list = h("div", { class: "list" });
-  if (!historyRows.length) {
-    list.append(h("p", { class: "empty" }, t("exercises.noHistory")));
-  } else {
-    for (const r of historyRows) {
-      list.append(h("div", { class: "card" },
-        h("div", { class: "grow" },
-          h("strong", {}, `${fmtDate(r.date)} · ${r.programName}`),
-          h("span", { class: "small" }, r.setsText),
-          r.notes ? h("small", { class: "muted" }, r.notes) : null)));
+    const rows = [];
+    for (const s of done) {
+      const entries = (s.entries || []).filter(e => e.exerciseId === exerciseId && (e.sets || []).some(x => x.done));
+      if (!entries.length) continue;
+      const notes = entries.map(e => e.note).filter(Boolean).join("; ");
+      const others = [...new Set(entries.map(e => e.unit).filter(x => x && x !== unit))].map(unitLabel); // записано в других единицах
+      rows.push(h("div", { class: "ex-hist-row" },
+        h("strong", {}, fmtShortDate(s.startedAt)),
+        h("div", { class: "ex-hist-sets" }, entries.flatMap(e => e.sets.filter(x => x.done).map(x =>
+          h("span", { class: x.isWarmup ? "warm" : "" }, `${x.isWarmup ? wSym + " " : ""}${x.weight || !e.isBodyweight ? fmtNum(x.weight ?? 0) + " " : ""}× ${x.reps}`)))),
+        h("small", {}, [s.programName, ...others, notes].filter(Boolean).join(" · "))));
+      if (rows.length >= 8) break;
     }
+    body.append(h("div", { class: "training-heading" }, h("h3", {}, t("exercises.recentWorkouts")), rows.length ? h("small", {}, t("exercises.setsIn", { u })) : null),
+      rows.length ? h("div", { class: "pg-list" }, rows) : h("p", { class: "pg-empty" }, t("exercises.noHistory")));
   }
 
-  sheet(h("div", { class: "stack" },
-    ex?.note ? h("p", { class: "muted small" }, t("exercises.notePrefix", { note: ex.note })) : null,
-    prBlock,
-    h("h3", { class: "group" }, t("exercises.recentWorkouts")),
-    list), { title: name });
+  const sh = sheet(body, {
+    title: fallbackName, sub, cls: "page-sheet", full: true,
+    actions: getExercise(exerciseId) ? iconBtn("pencil", t("common.edit"), () => openExerciseForm(getExercise(exerciseId), paint)) : null
+  });
+  paint();
 }
+
+/** «3 сета · отдых 2:30 · свой вес» */
+const exerciseMeta = ex => [
+  t("common.setsCount", { n: ex.defaultSets || 3 }),
+  t("exercises.restShort", { rest: fmtRest(ex.defaultRestSec ?? 210) }),
+  ex.isBodyweight ? t("exercises.bwBadge").toLowerCase() : ""
+].filter(Boolean).join(" · ");
 
 export function openExerciseForm(ex, onSaved) {
   const isNew = !ex || !ex.id;
@@ -275,12 +278,12 @@ export function openExerciseForm(ex, onSaved) {
     err,
     !isNew && isExerciseUsed(e.id) ? h("p", { class: "muted small", style: "margin:0 4px" }, t("exercises.cannotDelete")) : null,
     extra.length ? h("div", { class: "row gap" }, extra) : null,
-    h("button", { class: "btn primary block", type: "submit", style: "height: 48px; font-weight: 600; margin-top: 4px;" }, t("common.save"))
+    h("div", { class: "pg-foot" }, h("button", { class: "btn primary block", type: "submit", style: "height: 48px; font-weight: 600;" }, t("common.save")))
   );
 
   const sh = sheet(form, {
     title: isNew ? t("exercises.newTitle") : t("exercises.editTitle"),
-    full: true,
+    full: true, cls: "page-sheet", bodyClass: "pg-foot-body",
     beforeClose: () => (!dirty ? true : confirmDialog(t("common.unsavedConfirm"), { ok: t("common.close"), cancel: t("common.stay"), danger: true }))
   });
   if (isNew) name.focus();
@@ -392,148 +395,95 @@ export function pickExercise(onPick, { exclude = [], inSessionIds = [], preferMu
       type: "button",
       onclick: () => openExerciseForm(preferMuscle ? { muscleGroup: preferMuscle } : null, x => { onPick(x); sh.close(); })
     }, icon("plus", 18), t("exercises.createCustomBtn").replace(/^\+\s*/, "")),
-    list), { title, full: true });
+    list), { title, full: true, cls: "page-sheet" });
   paint();
 }
 
+// Какие группы раскрыты: сохраняется при переходе на другую вкладку, по умолчанию все свёрнуты.
+const openGroups = new Set();
+const ARCHIVE = "\u0000archive";
+
 export function mount(root) {
-  const search = h("input", { type: "search", placeholder: t("common.search"), "aria-label": t("common.searchAria") });
+  const search = h("input", { type: "search", placeholder: t("common.search"), "aria-label": t("common.searchAria"), autocomplete: "off", enterkeyhint: "search" });
   const filter = h("select", { "aria-label": t("exercises.filterMuscleAria") });
-  const showArchived = h("input", { type: "checkbox", class: "ios-switch" });
-  const groupsWrap = h("div", { class: "stack ex-groups-wrap" });
-  // По дефолту все папки упражнений свёрнуты (открываются по клику или при поиске/фильтре)
-  const expandedGroups = new Set();
+  const filterBox = h("label", { class: "pg-filter" }, icon("filter", 19), filter);
+  const list = h("div", { class: "stack pg-stack" });
+  let optionsKey = "", records = new Map();
 
-  const paintFilter = () => {
-    const cur = filter.value;
-    clear(filter).append(h("option", { value: "" }, t("exercises.allMuscles")));
-    for (const m of [...new Set(state.exercises.map(e => e.muscleGroup).filter(Boolean))].sort()) filter.append(h("option", { value: m, selected: m === cur }, m));
-  };
-  function openMuscleGroupSheet(grpName) {
-    let sh;
-    const itemsList = h("div", { class: "ex-group-items", style: "display: flex; flex-direction: column; gap: 8px;" });
-
-    function renderGroupItems() {
-      clear(itemsList);
-      const grpItems = state.exercises
-        .filter(e => (showArchived.checked || !e.archived) && (e.muscleGroup || t("common.uncategorized")) === grpName)
-        .sort((a, b) => a.name.localeCompare(b.name));
-
-      if (!grpItems.length) {
-        itemsList.append(h("p", { class: "empty" }, t("exercises.nothingFound")));
-        return;
-      }
-
-      for (const e of grpItems) {
-        const weightInfo = e.startWeight != null ? `${fmtNum(e.startWeight)} ${unitLabel(e.unit)} · ` : "";
-        itemsList.append(h("div", { class: "ex-group-item" + (e.archived ? " archived" : "") },
-          h("button", { class: "ex-item-main", type: "button", onclick: () => { sh && sh.close(); openExerciseForm(e); } },
-            h("span", { class: "ex-item-head" },
-              h("strong", { class: "ex-item-name" }, e.name),
-              e.isBodyweight ? h("span", { class: "muscle-tag" }, t("exercises.bwBadge")) : null),
-            h("small", { class: "muted ex-item-sub" }, t("exercises.cardSub", {
-              weight: weightInfo,
-              sets: e.defaultSets,
-              rest: fmtRest(e.defaultRestSec),
-              unit: unitLabel(e.unit),
-              bw: "",
-              arch: e.archived ? t("exercises.cardArch") : ""
-            }))),
-          h("div", { class: "ex-item-actions" },
-            iconBtn("clock", t("exercises.historyBtnAria"), () => openExerciseHistory(e.id, e.name, e.unit)),
-            iconBtn("edit", t("common.edit"), () => { sh && sh.close(); openExerciseForm(e); }))
-        ));
-      }
+  function paintFilter() {
+    const muscles = [...new Set(state.exercises.map(e => e.muscleGroup).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    const cur = muscles.includes(filter.value) ? filter.value : "", key = muscles.join("\n");
+    if (key !== optionsKey) {
+      optionsKey = key;
+      clear(filter).append(h("option", { value: "" }, t("exercises.allMuscles")), ...muscles.map(m => h("option", { value: m }, m)));
     }
-
-    renderGroupItems();
-
-    const addExBtn = h("button", {
-      class: "btn primary block",
-      type: "button",
-      style: "margin-top: 14px;",
-      onclick: () => {
-        sh && sh.close();
-        openExerciseForm({ muscleGroup: grpName });
-      }
-    }, t("exercises.addNewBtn"));
-
-    const contentBox = h("div", { class: "stack", style: "gap: 12px; padding: 4px 0 16px;" }, itemsList, addExBtn);
-    sh = sheet(contentBox, { title: grpName, full: true });
+    filter.value = cur;
+    filterBox.classList.toggle("on", !!cur);
   }
 
-  const paint = () => {
-    paintFilter();
-    const q = search.value.trim().toLowerCase();
-    clear(groupsWrap);
-    const items = state.exercises
-      .filter(e => (showArchived.checked || !e.archived) && (!filter.value || e.muscleGroup === filter.value) && (!q || (e.name + " " + (e.muscleGroup || "")).toLowerCase().includes(q)))
-      .sort((a, b) => (a.muscleGroup || "").localeCompare(b.muscleGroup || "") || a.name.localeCompare(b.name));
-
-    if (!items.length) {
-      groupsWrap.className = "stack ex-groups-wrap";
-      groupsWrap.append(h("p", { class: "empty" }, state.exercises.length ? t("exercises.nothingFound") : t("exercises.emptyLibrary")));
-      return;
-    }
-
-    // When searching, show direct list of matching exercises
-    if (q) {
-      groupsWrap.className = "stack ex-group-items";
-      for (const e of items) {
-        const weightInfo = e.startWeight != null ? `${fmtNum(e.startWeight)} ${unitLabel(e.unit)} · ` : "";
-        groupsWrap.append(h("div", { class: "ex-group-item" + (e.archived ? " archived" : "") },
-          h("button", { class: "ex-item-main", type: "button", onclick: () => openExerciseForm(e) },
-            h("span", { class: "ex-item-head" },
-              h("strong", { class: "ex-item-name" }, e.name),
-              h("span", { class: "muscle-tag" }, e.muscleGroup || ""),
-              e.isBodyweight ? h("span", { class: "muscle-tag" }, t("exercises.bwBadge")) : null),
-            h("small", { class: "muted ex-item-sub" }, t("exercises.cardSub", {
-              weight: weightInfo,
-              sets: e.defaultSets,
-              rest: fmtRest(e.defaultRestSec),
-              unit: unitLabel(e.unit),
-              bw: "",
-              arch: e.archived ? t("exercises.cardArch") : ""
-            }))),
-          h("div", { class: "ex-item-actions" },
-            iconBtn("clock", t("exercises.historyBtnAria"), () => openExerciseHistory(e.id, e.name, e.unit)),
-            iconBtn("edit", t("common.edit"), () => openExerciseForm(e)))
-        ));
-      }
-      return;
-    }
-
-    // Default library view: 2-column square card grid
-    groupsWrap.className = "ex-muscle-grid";
-
-    const byGroup = new Map();
-    for (const e of items) {
-      const g = e.muscleGroup || t("common.uncategorized");
-      if (!byGroup.has(g)) byGroup.set(g, []);
-      byGroup.get(g).push(e);
-    }
-
-    for (const [grpName, grpItems] of byGroup) {
-      const titleEl = h("strong", { class: "ex-muscle-title" }, grpName);
-      const countEl = h("span", { class: "ex-muscle-count" }, t("exercises.groupCount", { n: grpItems.length }));
-      const cardEl = h("button", {
-        type: "button",
-        class: "ex-muscle-card",
-        "aria-label": `${grpName}, ${t("exercises.groupCount", { n: grpItems.length })}`,
-        onclick: () => openMuscleGroupSheet(grpName)
-      }, titleEl, countEl);
-
-      groupsWrap.append(cardEl);
-    }
+  const row = (e, withMuscle) => {
+    const pr = records.get(e.id), u = unitLabel(e.unit);
+    const val = pr?.weightKg > 0 ? [formatNum(fromKg(pr.weightKg, e.unit), 1), t("exercises.record")]
+      : e.startWeight ? [fmtNum(e.startWeight), t("exercises.startWeight")] : null;
+    return h("div", { class: "pg-row ex-row" + (e.archived ? " is-archived" : "") },
+      h("button", { class: "pg-main pg-tap", type: "button", onclick: () => openExerciseHistory(e.id, e.name, e.unit) },
+        h("strong", {}, e.name),
+        h("small", {}, [withMuscle ? e.muscleGroup : "", exerciseMeta(e)].filter(Boolean).join(" · "))),
+      val ? h("span", { class: "pg-val" }, `${val[0]} ${u}`, h("small", {}, val[1])) : h("span", { class: "pg-val muted" }, "—"),
+      iconBtn("pencil", `${t("common.edit")}: ${e.name}`, () => openExerciseForm(e), "pg-dots"));
   };
-  [search, filter, showArchived].forEach(el => el.addEventListener("input", paint));
-  root.append(
-    h("div", { class: "toolbar" }, search, filter),
-    h("div", { class: "row gap", style: "justify-content:space-between" },
-      h("label", { class: "switch-row" }, showArchived, h("span", {}, t("common.showArchived"))),
-      h("button", { class: "btn small primary", type: "button", onclick: () => openExerciseForm(null) }, t("exercises.addShortBtn"))),
-    groupsWrap,
-    h("div", { class: "bottom-actions" }, h("button", { class: "btn primary block", type: "button", onclick: () => openExerciseForm(null) }, t("exercises.addNewBtn"))));
+
+  /** Строка-папка: содержимое появляется под ней на той же странице. */
+  function folder(key, name, items, { lead = null, withMuscle = false, add = false, cls = "" } = {}) {
+    const box = h("div", { class: "ex-folder " + cls });
+    const draw = () => {
+      const on = openGroups.has(key);
+      box.replaceChildren(h("button", {
+        class: "pg-row pg-tap pg-one", type: "button", "aria-expanded": String(on),
+        onclick: () => { if (on) openGroups.delete(key); else openGroups.add(key); draw(); box.firstChild.focus({ preventScroll: true }); }
+      }, lead, h("span", { class: "pg-main" }, name), h("span", { class: "pg-count" }, String(items.length)), h("span", { class: "pg-chev" }, icon("down", 16))));
+      if (on) box.append(h("div", { class: "ex-nest" }, items.map(e => row(e, withMuscle)),
+        add ? h("button", { class: "pg-row pg-tap pg-one ex-nest-add", type: "button", onclick: () => openExerciseForm({ muscleGroup: key }) }, icon("plus", 18), h("span", { class: "pg-main" }, t("exercises.addHere"))) : null));
+    };
+    draw();
+    return box;
+  }
+
+  function paint() {
+    paintFilter();
+    records = personalRecords(doneSessions());
+    clear(list);
+    const q = search.value.trim().toLowerCase(), f = filter.value;
+    const found = state.exercises
+      .filter(e => (!f || e.muscleGroup === f) && (!q || (e.name + " " + (e.muscleGroup || "")).toLowerCase().includes(q)))
+      .sort((a, b) => (a.muscleGroup || "").localeCompare(b.muscleGroup || "") || a.name.localeCompare(b.name));
+    const live = found.filter(e => !e.archived), archived = found.filter(e => e.archived);
+
+    if (!found.length) {
+      list.append(h("p", { class: "pg-empty" }, state.exercises.length ? t("exercises.nothingFound") : t("exercises.emptyHint")));
+      if (state.exercises.length) return;
+    }
+    if (q || f) { // найденное — одним списком, архив отдельно
+      if (live.length) list.append(h("div", { class: "pg-list" }, live.map(e => row(e, !f))));
+      if (archived.length) list.append(h("div", { class: "training-heading" }, h("h3", {}, t("programs.archiveRow"))), h("div", { class: "pg-list" }, archived.map(e => row(e, !f))));
+      return;
+    }
+    const groups = new Map();
+    for (const e of live) {
+      const g = e.muscleGroup || "";
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(e);
+    }
+    if (groups.size) list.append(h("div", { class: "pg-list" }, [...groups].map(([g, items]) => folder(g, g || t("common.uncategorized"), items, { add: true }))));
+    list.append(h("div", { class: "pg-list" },
+      h("button", { class: "pg-row pg-tap pg-one", type: "button", onclick: () => openExerciseForm(null) }, icon("plus", 19), h("span", { class: "pg-main" }, t("exercises.newTitle"))),
+      archived.length ? folder(ARCHIVE, t("programs.archiveRow"), archived, { lead: icon("archive", 19), withMuscle: true, cls: "ex-archive" }) : null));
+  }
+  search.addEventListener("input", paint);
+  search.addEventListener("keydown", e => { if (e.key === "Enter") search.blur(); });
+  filter.addEventListener("change", paint);
+  root.append(h("div", { class: "stack pg-stack" },
+    h("div", { class: "pg-find" }, h("label", { class: "pg-search" }, icon("search", 18), search), filterBox), list));
   paint();
-  return { update: () => { if (!document.activeElement || document.activeElement === document.body || !root.contains(document.activeElement) || document.activeElement === filter) paint(); } };
+  return { update: paint, action: iconBtn("plus", t("exercises.newTitle"), () => openExerciseForm(null)) };
 }

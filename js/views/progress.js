@@ -1,4 +1,4 @@
-import { h, clear, sheet, toast, fmtDate, parseNum, icon, haptic } from "../ui.js";
+import { h, clear, sheet, toast, fmtDate, fmtShortDate, fmtGroup, parseNum, icon, haptic } from "../ui.js";
 import { state, doneSessions, getExercise, getProgram, saveProgram, logBodyweight, unitLabel, userUnit, fmtWeight } from "../store.js";
 import { lineChart } from "../chart.js";
 import { renderBodyMap } from "../bodyMap.js";
@@ -12,282 +12,121 @@ import {
 const LS_KEY = "fitness.progress.program";
 const LS_PERIOD_KEY = "fitness.progress.period";
 let globalPeriod = Number(localStorage.getItem(LS_PERIOD_KEY) ?? 30);
-let muscleBarsOpen = false;
-const openFolds = new Set();
+const open = new Set(); // раскрытые части экрана: muscles, prs, byEx
 
-function makeFoldCard(id, title, badgeText, subText, bodyContent, defaultOpen = false) {
-  if (defaultOpen && !openFolds.has(id + ":init")) {
-    openFolds.add(id + ":init");
-    openFolds.add(id);
-  }
-  const isCol = !openFolds.has(id);
-  const card = h("section", { class: "ex-group-card fold-card" + (isCol ? " collapsed" : "") },
-    h("button", {
-      type: "button",
-      class: "ex-group-head",
-      onclick: () => {
-        const nowCollapsed = !card.classList.contains("collapsed");
-        card.classList.toggle("collapsed", nowCollapsed);
-        if (nowCollapsed) openFolds.delete(id);
-        else openFolds.add(id);
-      }
-    },
-      h("div", { class: "grow ex-group-title-box" },
-        h("div", { class: "row gap" },
-          h("strong", { class: "ex-group-title" }, title),
-          badgeText ? h("span", { class: "ex-group-badge" }, badgeText) : null),
-        subText ? h("small", { class: "muted ex-group-preview" }, subText) : null),
-      h("span", { class: "fold-chevron" }, icon("down", 18))
-    ),
-    h("div", { class: "fold-body" },
-      h("div", { class: "fold-inner" }, h("div", { class: "fold-pad" }, bodyContent)))
-  );
-  return card;
-}
+const signed = (n, digits = 0) => (n > 0 ? "+" : n < 0 ? "−" : "") + formatNum(Math.abs(n), digits);
+const heading = (title, side = null) => h("div", { class: "training-heading" }, h("h3", {}, title), side);
+const figure = (value, label) => h("div", {}, h("strong", {}, value), h("small", {}, label));
+const picker = (select, label) => {
+  select.setAttribute("aria-label", label);
+  return h("label", { class: "pg-pick" }, select, icon("down", 14));
+};
 
-function buildGlobalPeriodControl(onChange) {
-  const seg = h("div", { class: "seg-control prog-global-seg", role: "tablist", "aria-label": t("progress.overviewTitle") });
-  const periods = [
-    { days: 7, label: t("progress.period7d") },
-    { days: 30, label: t("progress.period30d") },
-    { days: 0, label: t("progress.periodAll") }
-  ];
-  periods.forEach(p => {
-    const on = globalPeriod === p.days;
-    const btn = h("button", {
-      type: "button",
-      role: "tab",
-      class: "seg-btn" + (on ? " on" : ""),
-      "aria-selected": String(on),
+function periodControl(onChange) {
+  return h("div", { class: "pg-seg", role: "tablist", "aria-label": t("progress.overviewTitle") },
+    [[7, "progress.period7d"], [30, "progress.period30d"], [0, "progress.periodAllShort"]].map(([days, key]) => h("button", {
+      type: "button", role: "tab", "aria-selected": String(globalPeriod === days),
       onclick: () => {
-        if (globalPeriod === p.days) return;
-        globalPeriod = p.days;
-        localStorage.setItem(LS_PERIOD_KEY, String(p.days));
+        if (globalPeriod === days) return;
+        globalPeriod = days;
+        localStorage.setItem(LS_PERIOD_KEY, String(days));
         haptic("light");
         onChange();
       }
-    }, p.label);
-    seg.append(btn);
-  });
-  return seg;
+    }, t(key))));
 }
 
-function buildOverviewDashboard(periodDays = 30) {
+/** Сколько поднято за период и шесть чисел под ним. */
+function overviewCard(periodDays) {
   const allDone = doneSessions();
+  const now = Date.now(), unit = state.settings.defaultUnit || "kg";
+  const cutoff = periodDays > 0 ? now - periodDays * 864e5 : 0;
+  const current = allDone.filter(s => s.startedAt >= cutoff);
+  const previous = periodDays > 0 ? allDone.filter(s => s.startedAt >= now - 2 * periodDays * 864e5 && s.startedAt < cutoff) : [];
+
+  let volKg = 0, sets = 0, reps = 0, minutes = 0, timed = 0;
+  for (const s of current) {
+    volKg += sessionStats(s).volume || 0;
+    if (s.durationMin > 0) { minutes += s.durationMin; timed++; }
+    for (const e of s.entries || []) for (const set of e.sets || []) {
+      if (set.done && !set.isWarmup && (set.reps ?? 0) > 0) {
+        sets++;
+        reps += Number(set.reps) || 0;
+      }
+    }
+  }
+  const prs = [...personalRecords(allDone).values()].filter(pr => Math.max(pr.weightDate || 0, pr.e1rmDate || 0) >= cutoff).length;
+
+  const vol = fromKg(volKg, unit), tons = volKg >= 10000 && userUnit() === "kg";
+  let workouts = t("progress.figWorkouts", { n: current.length });
+  if (periodDays === 0) workouts += `, ${t("progress.figLast30", { n: allDone.filter(s => s.startedAt >= now - 30 * 864e5).length })}`;
+  else if (previous.length && current.length !== previous.length) workouts += `, ${signed(current.length - previous.length)}`;
+
+  return h("section", { class: "pg-card prog-total" },
+    h("div", {},
+      h("small", { class: "pg-label" }, t(periodDays === 7 ? "progress.lifted7" : periodDays === 30 ? "progress.lifted30" : "progress.liftedAll")),
+      h("strong", { class: "pg-huge" }, tons ? formatNum(volKg / 1000, 1) : fmtGroup(vol), h("em", {}, tons ? t("progress.tonUnit") : unitLabel(unit)))),
+    h("div", { class: "pg-tri" },
+      figure(String(current.length), workouts),
+      figure(fmtGroup(sets), t("progress.figSets", { n: sets })),
+      figure(String(prs), t("progress.figPrs", { n: prs })),
+      figure(current.length ? fmtGroup(vol / current.length) : "—", t("progress.figPerWorkout", { u: unitLabel(unit) })),
+      figure(fmtGroup(reps), t("progress.figReps", { n: reps })),
+      figure(timed ? String(Math.round(minutes / timed)) : "—", t("progress.figMinutes"))));
+}
+
+/** Силуэт и разбивка по мышцам с изменением доли к прошлому периоду. */
+function muscleSection(periodDays) {
   const now = Date.now();
   const cutoff = periodDays > 0 ? now - periodDays * 864e5 : 0;
   const prevCutoff = periodDays > 0 ? now - 2 * periodDays * 864e5 : 0;
+  const counts = new Map(), prevCounts = new Map(), exByMuscle = new Map();
+  let total = 0, prevTotal = 0;
 
-  const currentSessions = allDone.filter(s => s.startedAt >= cutoff);
-  const prevSessions = periodDays > 0 ? allDone.filter(s => s.startedAt >= prevCutoff && s.startedAt < cutoff) : [];
-
-  let totalVolKg = 0, totalSets = 0, totalReps = 0, totalMin = 0, durCount = 0;
-
-  for (const s of currentSessions) {
-    const st = sessionStats(s);
-    totalVolKg += st.volume || 0;
-    if (s.durationMin && s.durationMin > 0) { totalMin += s.durationMin; durCount++; }
+  for (const s of doneSessions()) {
+    const isCur = s.startedAt >= cutoff;
+    if (!isCur && !(periodDays > 0 && s.startedAt >= prevCutoff)) continue;
     for (const e of s.entries || []) {
-      for (const set of e.sets || []) {
-        if (set.done && !set.isWarmup && (set.reps ?? 0) > 0) {
-          totalSets++;
-          totalReps += Number(set.reps) || 0;
-        }
+      const workSets = (e.sets || []).filter(x => x.done && !x.isWarmup && x.reps > 0).length;
+      if (!workSets) continue;
+      const ex = getExercise(e.exerciseId);
+      const mg = tMuscle((ex?.muscleGroup || e.muscleGroup || t("common.other")).trim());
+      if (isCur) {
+        counts.set(mg, (counts.get(mg) || 0) + workSets);
+        if (!exByMuscle.has(mg)) exByMuscle.set(mg, new Set());
+        exByMuscle.get(mg).add(e.exerciseName || ex?.name || "");
+        total += workSets;
+      } else {
+        prevCounts.set(mg, (prevCounts.get(mg) || 0) + workSets);
+        prevTotal += workSets;
       }
     }
   }
 
-  const u = unitLabel(state.settings.defaultUnit || "kg");
-  const totalVolConv = fromKg(totalVolKg, state.settings.defaultUnit || "kg");
-  const avgVolConv = currentSessions.length > 0 && totalVolConv > 0 ? Math.round(totalVolConv / currentSessions.length) : 0;
-  const avgMin = durCount > 0 ? Math.round(totalMin / durCount) : 0;
-
-  const allPrs = personalRecords(allDone);
-  let periodPrCount = 0;
-  for (const pr of allPrs.values()) {
-    const prTime = Math.max(pr.weightDate || 0, pr.e1rmDate || 0);
-    if (prTime >= cutoff) periodPrCount++;
-  }
-
-  const volStr = totalVolKg >= 10000 && userUnit() === "kg"
-    ? `${formatNum(totalVolKg / 1000, 1)} ${t("progress.tonUnit")}`
-    : (totalVolConv > 0 ? `${formatNum(totalVolConv, 0)} ${u}` : "—");
-
-  let workoutsSub = "—";
-  if (currentSessions.length > 0) {
-    if (periodDays === 0) {
-      const count30 = allDone.filter(s => s.startedAt >= now - 30 * 864e5).length;
-      workoutsSub = count30 > 0 ? t("progress.ovLast30d", { n: count30 }) : "—";
-    } else if (prevSessions.length > 0) {
-      const diff = currentSessions.length - prevSessions.length;
-      workoutsSub = t("progress.ovVsPrev", { diff: `${diff > 0 ? "+" : ""}${diff}` });
-    } else {
-      workoutsSub = t("progress.ovInPeriod", { n: currentSessions.length });
+  const rows = [...counts].sort((a, b) => b[1] - a[1]);
+  const max = rows[0]?.[1] || 1;
+  const bars = h("div", { class: "muscle-bars", hidden: !open.has("muscles") }, rows.map(([mg, cnt]) => {
+    const pct = Math.round((cnt / total) * 100);
+    const diff = prevTotal > 0 ? pct - Math.round(((prevCounts.get(mg) || 0) / prevTotal) * 100) : 0;
+    return h("div", { class: "muscle-row" },
+      h("div", { class: "muscle-head" },
+        h("strong", {}, mg),
+        h("small", { class: "muted" }, t("progress.muscleRowSets", { cnt, pct }) + (diff ? ` · ${signed(diff)}%` : ""))),
+      h("div", { class: "muscle-track" }, h("div", { class: "muscle-fill", style: `width:${Math.max(6, Math.round((cnt / max) * 100))}%` })));
+  }));
+  const more = rows.length ? h("button", {
+    type: "button", class: "training-link prog-more", "aria-expanded": String(open.has("muscles")),
+    onclick: () => {
+      const on = !open.has("muscles");
+      if (on) open.add("muscles"); else open.delete("muscles");
+      bars.hidden = !on;
+      more.setAttribute("aria-expanded", String(on));
     }
-  }
+  }, t("progress.details"), h("span", { class: "pg-chev" }, icon("down", 15))) : null;
 
-  const avgVolSub = avgVolConv > 0 ? t("progress.ovAvgVol", { avg: formatNum(avgVolConv, 0), u }) : "—";
-  const repsSub = totalReps > 0 ? t("progress.ovTotalReps", { reps: totalReps }) : "—";
-  const durSub = avgMin > 0 ? t("progress.ovAvgDur", { min: avgMin }) : "—";
-
-  const periodLabel = periodDays === 7 ? t("progress.period7d") : (periodDays === 30 ? t("progress.period30d") : t("progress.periodAll"));
-
-  const kpi = (label, val, sub) => h("div", { class: "stat prog-kpi" },
-    h("small", { class: "muted" }, label),
-    h("strong", {}, val || "—"),
-    h("small", { class: "muted" }, sub || "—")
-  );
-
-  return h("section", { class: "panel prog-overview-card" },
-    h("div", { class: "panel-head" },
-      h("h2", { class: "section" }, t("progress.overviewTitle"))),
-    h("div", { class: "stats prog-kpi-grid" },
-      kpi(t("progress.ovWorkouts"), currentSessions.length > 0 ? String(currentSessions.length) : "0", workoutsSub),
-      kpi(t("progress.ovTotalVol"), volStr, avgVolSub),
-      kpi(t("progress.ovWorkSets"), totalSets > 0 ? String(totalSets) : "0", repsSub),
-      kpi(t("progress.ovRecords"), periodDays === 0 ? String(allPrs.size) : String(periodPrCount), durSub)
-    )
-  );
-}
-
-function buildMuscleBalance(periodDays = 30) {
-  const bodyBox = h("div", { class: "stack" });
-
-  function renderBody() {
-    clear(bodyBox);
-    const allDone = doneSessions();
-    const now = Date.now();
-    const cutoff = periodDays > 0 ? now - periodDays * 864e5 : 0;
-    const prevCutoff = periodDays > 0 ? now - 2 * periodDays * 864e5 : 0;
-
-    const counts = new Map();
-    const prevCounts = new Map();
-    const exByMuscle = new Map();
-    let totalSets = 0;
-    let prevTotalSets = 0;
-
-    for (const s of allDone) {
-      const isCur = s.startedAt >= cutoff;
-      const isPrev = periodDays > 0 && s.startedAt >= prevCutoff && s.startedAt < cutoff;
-      if (!isCur && !isPrev) continue;
-
-      for (const e of s.entries || []) {
-        const workSets = (e.sets || []).filter(x => x.done && !x.isWarmup && x.reps > 0).length;
-        if (!workSets) continue;
-        const ex = getExercise(e.exerciseId);
-        const mg = tMuscle((ex?.muscleGroup || e.muscleGroup || t("common.other")).trim());
-
-        if (isCur) {
-          counts.set(mg, (counts.get(mg) || 0) + workSets);
-          if (!exByMuscle.has(mg)) exByMuscle.set(mg, new Set());
-          exByMuscle.get(mg).add(e.exerciseName || ex?.name || "");
-          totalSets += workSets;
-        } else if (isPrev) {
-          prevCounts.set(mg, (prevCounts.get(mg) || 0) + workSets);
-          prevTotalSets += workSets;
-        }
-      }
-    }
-
-    const rows = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-    const maxVal = rows[0]?.[1] || 1;
-    const mapData = rows.map(([mg, cnt]) => ({
-      muscle: mg,
-      sets: cnt,
-      exercises: [...(exByMuscle.get(mg) || [])]
-    }));
-
-    const barsContent = rows.length
-      ? h("div", { class: "muscle-bars" }, ...rows.map(([mg, cnt]) => {
-          const pct = Math.round((cnt / (totalSets || 1)) * 100);
-          const wPct = Math.max(6, Math.round((cnt / maxVal) * 100));
-
-          let deltaStr = "";
-          if (periodDays > 0 && prevTotalSets > 0) {
-            const prevCnt = prevCounts.get(mg) || 0;
-            const prevPct = Math.round((prevCnt / prevTotalSets) * 100);
-            const diff = pct - prevPct;
-            if (diff !== 0) deltaStr = ` · ${diff > 0 ? "+" : ""}${diff}%`;
-          }
-
-          return h("div", { class: "muscle-row" },
-            h("div", { class: "muscle-head" },
-              h("strong", {}, mg),
-              h("small", { class: "muted" }, t("progress.muscleRowSets", { cnt, pct }) + deltaStr)),
-            h("div", { class: "muscle-track" },
-              h("div", { class: "muscle-fill", style: `width:${wPct}%` })));
-        }))
-      : null;
-
-    const barsFold = barsContent ? (() => {
-      const wrap = h("div", { class: "prog-subfold" + (muscleBarsOpen ? "" : " collapsed") });
-      const toggleBtn = h("button", {
-        type: "button",
-        class: "prog-subfold-btn",
-        onclick: () => {
-          muscleBarsOpen = !muscleBarsOpen;
-          wrap.classList.toggle("collapsed", !muscleBarsOpen);
-        }
-      },
-        h("span", {}, t("progress.muscleBreakdownBtn", { n: rows.length, sets: totalSets })),
-        h("span", { class: "fold-chevron" }, icon("down", 16))
-      );
-      wrap.append(toggleBtn, h("div", { class: "fold-body" }, h("div", { class: "fold-inner" }, h("div", { class: "fold-pad" }, barsContent))));
-      return wrap;
-    })() : h("p", { class: "muted small" }, t("progress.noSetsInPeriod"));
-
-    bodyBox.append(renderBodyMap(mapData), barsFold);
-  }
-
-  renderBody();
-
-  const periodBadge = periodDays === 7 ? t("progress.period7d") : (periodDays === 30 ? t("progress.period30d") : t("progress.periodAll"));
-
-  return h("section", { class: "panel" },
-    h("div", { class: "panel-head" },
-      h("h2", { class: "section" }, t("progress.muscleBalance"))),
-    bodyBox);
-}
-
-function buildBodyweightFold() {
-  const log = state.bodyweightLog || [];
-  const cur = state.settings.bodyweightKg ?? (log[log.length - 1]?.weight ?? null);
-  const unit = userUnit(), u = unitLabel(unit);
-  const inp = h("input", {
-    type: "text", inputmode: "decimal", class: "bw-inline-input grow",
-    placeholder: t("progress.bwPlaceholder"), value: cur ? formatNum(fromKg(cur, unit), 1) : "",
-    "aria-label": t("progress.bwAria", { u })
-  });
-  const save = () => {
-    const kg = bodyweightToKg(parseNum(inp.value), unit);
-    if (kg === null) {
-      const [min, max] = bodyweightLimits(unit);
-      haptic("error"); toast(t("progress.bwInvalidToast", { min, max, u })); return;
-    }
-    logBodyweight(kg);
-    haptic("success");
-    toast(t("progress.bwSavedToast", { w: fmtWeight(kg) }));
-  };
-
-  let deltaText = "";
-  if (log.length >= 2) {
-    const first = log[0].weight, last = log[log.length - 1].weight;
-    const diff = last - first;
-    deltaText = t("progress.bwChange", { diff: (diff > 0 ? "+" : "") + fmtWeight(diff) });
-  }
-
-  const pts = log.map(x => ({ t: x.t, y: fromKg(x.weight, unit), label: fmtWeight(x.weight) }));
-  const badgeTxt = cur ? fmtWeight(cur) : t("progress.bwNotSet");
-  const subTxt = (cur ? t("progress.bwCurrent", { w: fmtWeight(cur) }) : t("progress.bwNotSet")) + deltaText;
-
-  const inner = h("div", { class: "stack" },
-    h("div", { class: "row gap" },
-      inp,
-      h("button", { class: "btn small primary", type: "button", onclick: save }, t("progress.bwSaveBtn"))),
-    pts.length >= 2 ? lineChart(pts, { height: 140, fmt: v => formatNum(v, 1), label: t("progress.bwChartLabel", { u }) }) : null
-  );
-
-  return makeFoldCard("bw", t("progress.bwTitle"), badgeTxt, subTxt, inner, false);
+  return [heading(t("progress.muscles"), more), h("section", { class: "pg-card prog-muscles" },
+    renderBodyMap(rows.map(([muscle, sets]) => ({ muscle, sets, exercises: [...exByMuscle.get(muscle)] }))),
+    rows.length ? bars : h("p", { class: "pg-hint" }, t("progress.noSetsInPeriod")))];
 }
 
 export function showFormula() {
@@ -306,142 +145,107 @@ export function mount(root) {
   const programs = () => state.programs.filter(p => !p.archived || doneSessions(p.id).length).sort((a, b) => a.name.localeCompare(b.name));
   let programId = localStorage.getItem(LS_KEY);
   let exId = null;
-  const select = h("select", { "aria-label": t("progress.programAria") });
-  const content = h("div", { class: "stack" });
+  const select = h("select", {});
   select.addEventListener("change", () => { programId = select.value; localStorage.setItem(LS_KEY, programId); exId = null; paint(); });
+  const programPick = picker(select, t("progress.programAria"));
+  const content = h("div", { class: "stack pg-stack" });
+
+  // Поле веса живёт дольше перерисовки: синхронизация не должна стирать набранное.
+  const bwInput = h("input", { type: "text", inputmode: "decimal", placeholder: t("progress.bwPlaceholder") });
+  let bwTyped = false;
+  bwInput.addEventListener("input", () => (bwTyped = true));
   root.append(content);
 
   function paint() {
-    const progs = programs();
-    if (!progs.find(p => p.id === programId)) programId = progs[0]?.id || null;
+    const progs = programs(), all = doneSessions().sort(byStart);
+    if (!progs.find(p => p.id === programId)) { // ещё не выбирали — показываем программу последней тренировки
+      programId = [...all].reverse().find(s => progs.some(p => p.id === s.programId))?.programId || progs[0]?.id || null;
+    }
     clear(select);
     progs.forEach(p => select.append(h("option", { value: p.id, selected: p.id === programId }, p.name)));
-    clear(content);
 
-    // 1. Глобальный селектор периода + Красивая общая сводка (Overview Dashboard) и баланс по мышцам
-    content.append(
-      buildGlobalPeriodControl(() => paint()),
-      buildOverviewDashboard(globalPeriod),
-      buildMuscleBalance(globalPeriod)
-    );
+    const typing = document.activeElement === bwInput;
+    clear(content).append(periodControl(paint), overviewCard(globalPeriod), ...muscleSection(globalPeriod));
 
-    if (!programId) {
-      content.append(h("p", { class: "empty" }, t("progress.noPrograms")));
-      paintDetails(doneSessions().sort(byStart));
-      return;
-    }
-    const program = getProgram(programId);
-    const done = doneSessions(programId).sort(byStart);
-    if (!done.length) {
-      content.append(
-        h("section", { class: "panel" },
-          h("h2", { class: "section" }, t("progress.loadIndex")),
-          select,
-          h("p", { class: "empty" }, t("progress.noDoneSessions")))
-      );
-      paintDetails(doneSessions().sort(byStart));
-      return;
-    }
+    const done = programId ? doneSessions(programId).sort(byStart) : [];
+    content.append(heading(t("progress.loadIndex"), programId ? programPick : null),
+      done.length ? loadIndexCard(getProgram(programId), done)
+        : h("p", { class: "pg-empty" }, t(programId ? "progress.noDoneSessions" : "progress.noPrograms")));
 
-    const series = liSeries(done, program.baselineSessionId);
-    const base = pickBaseline(done, program.baselineSessionId);
-
-    /* 2. Главный график Индекса нагрузки + сводка по программе */
-    const detail = h("div", { class: "muted small" });
-    const pts = series.map(p => ({ t: p.session.startedAt, y: p.li, label: `LI ${formatNum(p.li, 1)}` }));
-    const smooth = movingAverage(series.map(p => p.li), 4);
-    const chart = lineChart(pts, {
-      smooth, refY: 100, label: t("progress.loadIndex"), fmt: v => formatNum(v, 0), height: 210,
-      onSelect: i => {
-        const p = series[i]; if (!p) return;
-        detail.textContent = t("progress.liDetail", {
-          vol: fmtWeight(p.stats.volume, 0),
-          sm: formatNum(smooth[i], 1)
-        });
-      }
-    });
-    const d4 = changeOverWeeks(series, 4), d12 = changeOverWeeks(series, 12);
-    const sign = n => (n === null ? "—" : (n > 0 ? "+" : "") + formatNum(n, 1));
-
-    content.append(h("section", { class: "panel" },
-      h("div", { class: "panel-head" },
-        h("h2", { class: "section" }, t("progress.loadIndex")),
-        h("button", { class: "btn icon", type: "button", "aria-label": t("progress.formulaTitle"), title: t("progress.formulaTitle"), onclick: showFormula }, icon("help"))),
-      select,
-      chart, detail,
-      h("p", { class: "legend muted small" }, h("span", { class: "key solid" }), t("progress.legendIndex"), h("span", { class: "key dashed" }), t("progress.legendSmooth"), h("span", { class: "key dotted" }), t("progress.legendRef")),
-      h("div", { class: "stats stats-3" },
-        h("div", { class: "stat" }, h("small", { class: "muted" }, t("progress.stat4w")), h("strong", {}, sign(d4))),
-        h("div", { class: "stat" }, h("small", { class: "muted" }, t("progress.stat12w")), h("strong", {}, sign(d12))),
-        h("div", { class: "stat" }, h("small", { class: "muted" }, t("progress.statWorkouts")), h("strong", {}, String(done.length)))),
-      h("div", { class: "row gap", style: "justify-content:space-between;padding-top:4px;border-top:1px solid var(--line)" },
-        h("small", { class: "muted" }, t("progress.baselineDate", { date: base ? fmtDate(base.startedAt) : "—" })),
-        h("button", { class: "btn small", type: "button", onclick: () => resetBaseline(program, done) }, t("progress.changeBaselineShort")))
-    ));
-
-    paintDetails(done);
+    const rows = all.length ? [recordsRow(all), exerciseRow(done.length ? done : all)].filter(Boolean) : [];
+    if (rows.length) content.append(heading(t("progress.moreTitle")), h("div", { class: "pg-list" }, rows));
+    content.append(...bodyweightSection());
+    if (typing) bwInput.focus({ preventScroll: true });
   }
 
-  /** Раздел «Подробная статистика» (сворачиваемые карточки). done — тренировки для графиков по упражнению. */
-  function paintDetails(done) {
-    if (!done.length) { content.append(buildBodyweightFold()); return; }
-    content.append(h("h3", { class: "group" }, t("progress.detailedGroup")));
-
-    /* 3а. Личные рекорды (сворачиваемая карточка) */
-    const allPrs = personalRecords(doneSessions().sort(byStart));
-    const prEntries = [...allPrs.entries()];
-    const prPreview = prEntries.slice(0, 3).map(([, p]) => p.name).join(", ") + (prEntries.length > 3 ? "…" : "");
-    const prListEl = h("div", { class: "pr-grid" });
-    if (!prEntries.length) {
-      prListEl.append(h("p", { class: "muted small" }, t("exercises.noPRs")));
-    } else {
-      for (const [exerciseId, pr] of prEntries) {
-        const u = unitLabel(pr.unit);
-        const wVal = pr.weightKg !== null ? `${formatNum(fromKg(pr.weightKg, pr.unit), 1)} ${u}` : "—";
-        const e1Val = pr.e1rmKg !== null ? `${formatNum(fromKg(pr.e1rmKg, pr.unit), 1)} ${u}` : "—";
-        prListEl.append(h("button", {
-          type: "button",
-          class: "pr-card",
-          onclick: () => openExerciseHistory(exerciseId, pr.name, pr.unit)
-        },
-          h("div", { class: "pr-card-top" },
-            h("strong", { class: "pr-card-title" }, pr.name),
-            h("span", { class: "pr-badge" }, "PR")),
-          h("div", { class: "pr-card-metrics" },
-            h("div", { class: "pr-metric-box" },
-              h("small", { class: "muted" }, t("exercises.weightPR")),
-              h("strong", {}, wVal),
-              pr.weightDate ? h("small", { class: "muted" }, fmtDate(pr.weightDate)) : null),
-            h("div", { class: "pr-metric-box" },
-              h("small", { class: "muted" }, t("exercises.bestE1rm")),
-              h("strong", {}, e1Val),
-              pr.e1rmDate ? h("small", { class: "muted" }, fmtDate(pr.e1rmDate)) : null))
-        ));
+  function loadIndexCard(program, done) {
+    const series = liSeries(done, program.baselineSessionId);
+    const base = pickBaseline(done, program.baselineSessionId);
+    const smooth = movingAverage(series.map(p => p.li), 4);
+    const detail = h("small", { class: "muted" });
+    const chart = lineChart(series.map(p => ({ t: p.session.startedAt, y: p.li, label: `LI ${formatNum(p.li, 1)}` })), {
+      smooth, refY: 100, label: t("progress.loadIndex"), fmt: v => formatNum(v, 0), height: 200,
+      onSelect: i => {
+        if (series[i]) detail.textContent = t("progress.liDetail", { vol: fmtWeight(series[i].stats.volume, 0), sm: formatNum(smooth[i], 1) });
       }
-    }
-    content.append(makeFoldCard(
-      "prs",
-      t("progress.personalRecords"),
-      String(prEntries.length),
-      prPreview || t("exercises.noPRs"),
-      prListEl,
-      false
-    ));
+    });
+    const change = weeks => {
+      const d = changeOverWeeks(series, weeks);
+      return t("progress.overWeeks", { d: d === null ? "—" : signed(d, 1), n: weeks });
+    };
+    return h("section", { class: "pg-card prog-li" },
+      h("div", { class: "prog-li-head" },
+        h("div", { class: "pg-figure" },
+          h("strong", {}, series.length ? formatNum(series[series.length - 1].li, 0) : "—", h("em", {}, change(4))),
+          h("small", {}, `${change(12)} · ${t("history.workoutCount", { n: done.length })}`)),
+        h("button", { class: "btn icon pg-ghost", type: "button", "aria-label": t("progress.formulaTitle"), title: t("progress.formulaTitle"), onclick: showFormula }, icon("help", 20))),
+      chart, detail,
+      h("p", { class: "legend muted small" }, h("span", { class: "key solid" }), t("progress.legendIndex"), h("span", { class: "key dashed" }), t("progress.legendSmooth"), h("span", { class: "key dotted" }), t("progress.legendRef")),
+      h("div", { class: "prog-base" },
+        h("small", { class: "muted" }, t("progress.baseShort", { date: base ? fmtDate(base.startedAt) : "—" })),
+        h("button", { class: "training-link", type: "button", onclick: () => resetBaseline(program, done) }, t("common.change"))));
+  }
 
-    /* 3б. Графики по упражнению (сворачиваемая карточка) */
+  /** Строка, под которой на той же странице раскрывается содержимое. */
+  function unfold(id, title, count, body) {
+    const box = h("div", {});
+    const draw = () => {
+      const on = open.has(id);
+      box.replaceChildren(h("button", {
+        class: "pg-row pg-tap pg-one", type: "button", "aria-expanded": String(on),
+        onclick: () => { if (on) open.delete(id); else open.add(id); draw(); box.firstChild.focus({ preventScroll: true }); }
+      }, h("span", { class: "pg-main" }, title), h("span", { class: "pg-count" }, String(count)), h("span", { class: "pg-chev" }, icon("down", 16))));
+      if (on) box.append(body());
+    };
+    draw();
+    return box;
+  }
+
+  function recordsRow(all) {
+    const prs = [...personalRecords(all)];
+    if (!prs.length) return null;
+    return unfold("prs", t("progress.personalRecords"), prs.length, () => h("div", { class: "ex-nest" }, prs.map(([id, pr]) => {
+      const val = kg => `${formatNum(fromKg(kg, pr.unit), 1)} ${unitLabel(pr.unit)}`;
+      const e1 = pr.e1rmKg !== null ? `${t("progress.e1rmShort", { val: val(pr.e1rmKg) })}${pr.e1rmDate ? " · " + fmtShortDate(pr.e1rmDate) : ""}` : "";
+      return h("button", { type: "button", class: "pg-row pg-tap prog-record", onclick: () => openExerciseHistory(id, pr.name, pr.unit) },
+        h("span", { class: "pg-main" }, h("strong", {}, pr.name), e1 ? h("small", {}, e1) : null),
+        h("span", { class: "pg-val" }, pr.weightKg !== null ? val(pr.weightKg) : "—", pr.weightDate ? h("small", {}, fmtShortDate(pr.weightDate)) : null));
+    })));
+  }
+
+  /** Графики веса, расчётного максимума и объёма по одному упражнению. */
+  function exerciseRow(done) {
     const exMap = new Map();
     done.forEach(s => (s.entries || []).forEach(e => exMap.set(e.exerciseId, { name: getExercise(e.exerciseId)?.name || e.exerciseName, unit: e.unit })));
-    const exList = [...exMap.entries()];
-    const exPreview = exList.slice(0, 3).map(([, v]) => v.name).join(", ") + (exList.length > 3 ? "…" : "");
-    if (!exList.find(([id]) => id === exId)) exId = exList[0]?.[0] || null;
-    if (exId) {
-      const exSel = h("select", { "aria-label": t("progress.exerciseAria") }, exList.map(([id, v]) => h("option", { value: id, selected: id === exId }, v.name)));
-      const exChartsBox = h("div", { class: "stack" });
-      const renderExCharts = () => {
-        clear(exChartsBox);
-        const info = exMap.get(exId);
-        if (!info) return;
-        const unit = allPrs.get(exId)?.unit ?? info.unit; // те же единицы, что и в рекордах
+    if (!exMap.has(exId)) exId = exMap.keys().next().value ?? null;
+    if (exId === null) return null;
+    return unfold("byEx", t("progress.byExercise"), exMap.size, () => {
+      const units = personalRecords(doneSessions());
+      const charts = h("div", { class: "prog-charts" });
+      const exSel = h("select", {}, [...exMap].map(([id, v]) => h("option", { value: id, selected: id === exId }, v.name)));
+      const draw = () => {
+        clear(charts);
+        const unit = units.get(exId)?.unit ?? exMap.get(exId).unit, u = unitLabel(unit); // те же единицы, что и в рекордах
         const rows = [];
         done.forEach(s => {
           const entries = (s.entries || []).filter(e => e.exerciseId === exId);
@@ -452,27 +256,42 @@ export function mount(root) {
           if (w < 0 && v <= 0) return;
           rows.push({ t: s.startedAt, w: w >= 0 ? fromKg(w, unit) : null, e1: e1 >= 0 ? fromKg(e1, unit) : null, v: fromKg(v, unit) });
         });
-        const u = unitLabel(unit);
-        const mk = (title, key, unitText) => {
-          const p = rows.filter(r => r[key] !== null).map(r => ({ t: r.t, y: r[key], label: `${formatNum(r[key], 1)} ${unitText}` }));
-          return h("div", {}, h("h3", { class: "group" }, title), lineChart(p, { height: 150, fmt: v => formatNum(v, key === "v" ? 0 : 1), label: title }));
-        };
-        exChartsBox.append(mk(t("progress.workingWeight"), "w", u), mk("e1RM", "e1", u), mk(t("progress.volume"), "v", u));
+        const mk = (title, key) => h("div", {}, h("h4", {}, title),
+          lineChart(rows.filter(r => r[key] !== null).map(r => ({ t: r.t, y: r[key], label: `${formatNum(r[key], 1)} ${u}` })), { height: 150, fmt: v => formatNum(v, key === "v" ? 0 : 1), label: title }));
+        charts.append(mk(t("progress.workingWeight"), "w"), mk(t("exercises.e1rmLong"), "e1"), mk(t("progress.volume"), "v"));
       };
-      exSel.addEventListener("change", () => { exId = exSel.value; renderExCharts(); });
-      renderExCharts();
-      content.append(makeFoldCard(
-        "byEx",
-        t("progress.byExercise"),
-        String(exList.length),
-        exPreview || t("progress.byExerciseSub", { n: exList.length }),
-        h("div", { class: "stack" }, exSel, exChartsBox),
-        false
-      ));
-    }
+      exSel.addEventListener("change", () => { exId = exSel.value; draw(); });
+      draw();
+      return h("div", { class: "prog-byex" }, picker(exSel, t("progress.exerciseAria")), charts);
+    });
+  }
 
-    /* 3в. Собственный вес тела (сворачиваемая карточка) */
-    content.append(buildBodyweightFold());
+  function bodyweightSection() {
+    const log = state.bodyweightLog || [];
+    const cur = state.settings.bodyweightKg ?? (log[log.length - 1]?.weight ?? null);
+    const unit = userUnit(), u = unitLabel(unit);
+    if (!bwTyped) bwInput.value = cur ? formatNum(fromKg(cur, unit), 1) : "";
+    bwInput.setAttribute("aria-label", t("progress.bwAria", { u }));
+    const save = () => {
+      const kg = bodyweightToKg(parseNum(bwInput.value), unit);
+      if (kg === null) {
+        const [min, max] = bodyweightLimits(unit);
+        haptic("error"); toast(t("progress.bwInvalidToast", { min, max, u })); return;
+      }
+      bwTyped = false;
+      bwInput.blur();
+      logBodyweight(kg);
+      haptic("success");
+      toast(t("progress.bwSavedToast", { w: fmtWeight(kg) }));
+    };
+    const pts = log.map(x => ({ t: x.t, y: fromKg(x.weight, unit), label: fmtWeight(x.weight) }));
+    const diff = pts.length > 1 ? t("progress.bwSince", { d: signed(pts[pts.length - 1].y - pts[0].y, 1), u, date: fmtShortDate(pts[0].t) }) : "";
+    return [heading(t("settings.bodyweight")), h("section", { class: "pg-card prog-bw" },
+      h("div", { class: "pg-figure" },
+        h("strong", {}, cur ? [formatNum(fromKg(cur, unit), 1), h("em", {}, u)] : t("progress.bwNotSet")),
+        diff ? h("small", {}, diff) : null),
+      pts.length >= 2 ? lineChart(pts, { height: 140, fmt: v => formatNum(v, 1), label: t("progress.bwChartLabel", { u }) }) : null,
+      h("div", { class: "prog-bw-form" }, bwInput, h("button", { class: "btn primary", type: "button", onclick: save }, t("progress.bwSaveBtn"))))];
   }
 
   function resetBaseline(program, done) {

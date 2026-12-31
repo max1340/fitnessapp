@@ -32,7 +32,7 @@ const ROUTES = [
 const main = document.getElementById("view");
 const titleEl = document.getElementById("title");
 const syncEl = document.getElementById("sync");
-let current = null, currentId = null, enterTimer, lastLang = getLang();
+let current = null, currentId = null, headerAction = null, enterTimer, lastLang = getLang();
 let authOpen = false;
 /** Десктоп-страница отправила сюда только войти — после входа возвращаемся на неё. */
 const backToDesktop = () => {
@@ -95,6 +95,7 @@ function route({ force = false } = {}) {
   const prevWinY = preserveScroll ? window.scrollY : 0;
   if (current && current.destroy) current.destroy({ preserveMode: preserveScroll });
   currentId = r.id;
+  document.getElementById("app").classList.toggle("section-page", r.id !== "workout");
   const rTitle = t(r.titleKey);
   titleEl.textContent = rTitle;
   document.title = rTitle + " · " + t("app.name");
@@ -104,6 +105,9 @@ function route({ force = false } = {}) {
     clearTimeout(enterTimer); enterTimer = setTimeout(() => main.classList.remove("enter"), 700);
   }
   current = r.view.mount(main) || {};
+  headerAction?.remove(); // кнопка раздела в шапке («+» в программах и упражнениях)
+  headerAction = current.action || null;
+  if (headerAction) document.getElementById("settings-btn").before(headerAction);
   shownData = dataSignature();
   if (preserveScroll) {
     window.scrollTo(0, prevWinY);
@@ -171,7 +175,7 @@ function openSyncDetailsModal() {
   const statusIndicator = h("span", { class: "sync-status-indicator " + (info.s.error ? "err" : (info.qCount > 0 ? "warn" : (info.isOnline ? "ok" : "warn"))) });
   const statusH3 = h("h3", { style: "margin:0" }, info.statusTitle);
   const statusNetSmall = h("small", { class: "muted" }, info.isOnline ? t("app.networkOnline") : t("app.networkOffline"));
-  const statusDescP = h("p", { class: "small", style: "margin:0 0 10px; line-height:1.4" }, info.statusDesc);
+  const statusDescP = h("p", { class: "small", style: "margin:0; line-height:1.4" }, info.statusDesc);
   const queueCountStrong = h("strong", { style: "font-variant-numeric:tabular-nums" }, `${info.qCount} ` + t("app.recordsUnit"));
 
   let sh;
@@ -207,7 +211,7 @@ function openSyncDetailsModal() {
         statusNetSmall
       )
     ),
-    h("div", { class: "panel", style: "padding:14px; margin:0; background:var(--card); border:1px solid var(--line); border-radius:var(--r-card)" },
+    h("div", { class: "pg-card" },
       statusDescP,
       h("div", { class: "row gap", style: "justify-content:space-between; align-items:center" },
         h("small", { class: "muted" }, t("app.syncQueueLabel")),
@@ -355,6 +359,7 @@ function showAuthFlow() {
   if (current && current.destroy) current.destroy();
   current = null;
   currentId = null;
+  headerAction?.remove();
   clear(main);
   openAuthScreen(async () => {
     if (backToDesktop()) return;

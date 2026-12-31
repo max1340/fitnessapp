@@ -72,7 +72,7 @@ test("program editor shows the target in the collapsed row and keeps existing va
   assert.deepEqual(summaries(), ["4 × 8-10", "3 × 6-10", "4 × 8-10"]);
   const [first, second] = cards();
   assert.equal(preset(first, "8-10").getAttribute("aria-pressed"), "true");
-  assert.equal($$(".builder-reps-chip.active", second).length, 0);
+  assert.deepEqual($$(".builder-reps-chip.active", second).map(b => b.textContent), [i18n.t("builder.repsOwn")]);
   assert.deepEqual(repsInputs(second).map(i => i.value), ["6", "10"]);
   assert.equal(isDirty(), false);
   save();
@@ -102,7 +102,7 @@ test("preset and custom target reps mark the program dirty and are saved", () =>
 test("closing after a target change asks about unsaved changes", async () => {
   openEditor([item("a", "8-10")]);
   preset(cards()[0], "15-20").click();
-  $(".builder-close-btn").click();
+  $(".page-sheet .sheet-head .btn.icon:last-child").click();
   await new Promise(r => setTimeout(r, 0));
   assert.equal($$(".sheet-wrap:not(.closing)").length, 2);
   byText("button", i18n.t("builder.unsavedDiscard")).click();
@@ -110,7 +110,7 @@ test("closing after a target change asks about unsaved changes", async () => {
 
 test("duplicate and undo after delete keep the target, also after reordering", () => {
   openEditor([item("a", "6-10"), item("b", "15-20")]);
-  byText(".builder-ex-item:first-child button", i18n.t("builder.duplicate")).click();
+  byText(".builder-ex-item:first-child button", i18n.t("builder.copy")).click();
   assert.deepEqual(summaries(), ["4 × 6-10", "4 × 6-10", "4 × 15-20"]);
   byText(".builder-ex-item:last-child button", i18n.t("builder.removeEx")).click();
   assert.equal(summaries().length, 2);
@@ -149,7 +149,12 @@ function mountHistory(sessions, uid = "u" + seq) {
   store.state.sessions = sessions;
   return { view, api: history.mount(view) };
 }
-const rows = () => $$("#view .hist-list .list-item");
+const listRows = () => $$("#view .hist-list .hist-row");
+const dayRows = () => $$("#view .hist-day .hist-row");
+const rows = () => [...dayRows(), ...listRows()];
+const dayName = () => $("#view .hist-day-title")?.textContent;
+const calDay = key => $(`#view .cal-day[data-day="${key}"]`);
+const calTitle = () => $("#view .cal-head h3").textContent;
 const heads = () => $$("#view .hist-month").map(e => e.textContent);
 const search = q => fire($("#view .hist-search"), "input", q);
 const select = (cls, value) => fire($("#view " + cls), "change", value);
@@ -162,8 +167,11 @@ const sample = () => [
 
 test("month headings keep years apart and count workouts", () => {
   mountHistory(sample());
-  assert.deepEqual(heads(), ["Декабрь 20262 тренировки", "Март 20261 тренировка", "Декабрь 20251 тренировка"]);
+  assert.match(dayName(), /^20 декабря/, "the last workout is open under the calendar");
+  assert.deepEqual(heads(), ["Раньше1 тренировка", "Март 20261 тренировка", "Декабрь 20251 тренировка"]);
   assert.equal(rows().length, 4);
+  select(".hist-period", "y:2026");
+  assert.deepEqual(heads(), ["Декабрь 20262 тренировки", "Март 20261 тренировка"], "a search lists every match by month");
 });
 
 test("search covers program and exercise names, ignores case and ё", () => {
@@ -196,13 +204,13 @@ test("program and period filters combine; the empty state resets them", () => {
 test("long histories render in portions; state survives sync and remount", () => {
   const many = Array.from({ length: 300 }, (_, i) => session(at(2026, 12, 20) - i * 864e5, i % 2 ? "Push" : "Pull", ["Жим"]));
   const { view, api } = mountHistory(many, "portions");
-  assert.equal(rows().length, 30);
+  assert.deepEqual([dayRows().length, listRows().length], [1, 30]);
   $("#view .hist-more").click();
-  assert.equal(rows().length, 60);
+  assert.equal(listRows().length, 60);
   const input = $("#view .hist-search");
   input.focus();
   api.update();
-  assert.equal(rows().length, 60);
+  assert.equal(listRows().length, 60);
   assert.equal($("#view .hist-search"), input, "sync must not replace the search field");
   assert.equal(document.activeElement, input);
   search("pull");
@@ -218,15 +226,44 @@ test("long histories render in portions; state survives sync and remount", () =>
   assert.equal($("#view .hist-search").value, "");
 });
 
-test("the activity grid fades non-matching days and keeps the tapped day across sync", () => {
-  const now = Date.now();
-  const { api } = mountHistory([session(now - 3600e3 * 48, "Push", ["Жим"]), session(now - 3600e3 * 96, "Pull", ["Тяга"])]);
-  assert.equal($$("#view .heat-cell.off").length, 0);
+test("the month calendar fades non-matching days and keeps the tapped day across sync", () => {
+  const { api } = mountHistory([...sample(), session(at(2026, 12, 3), "Ноги", ["Присед"])]);
+  assert.equal(calTitle(), "Декабрь 2026");
+  assert.equal($$("#view .cal-day.has").length, 2);
+  assert.equal($$("#view .cal-day.off").length, 0);
   search("жим");
-  assert.equal($$("#view .heat-grid .heat-cell.off").length, 1);
-  $("#view .heat-grid .heat-cell.off").click();
-  assert.equal($("#view .heat-sess-name").textContent, "Pull", "tapping a day still lists all its workouts");
+  assert.deepEqual($$("#view .cal-day.off").map(e => e.dataset.day), ["2026-12-03"]);
+  assert.equal(dayRows().length, 0, "while searching, only the matches are listed");
+  calDay("2026-12-03").click();
+  assert.equal(dayRows().length, 2, "tapping a day still lists all its workouts");
   api.update();
-  assert.equal($("#view .heat-sess-name").textContent, "Pull");
-  assert.ok($("#view .heat-grid .heat-cell.sel"));
+  assert.equal(dayRows().length, 2);
+  assert.ok(calDay("2026-12-03").classList.contains("sel"));
+  search("");
+  assert.match(dayName(), /^20 декабря/, "clearing the search opens the last workout again");
+});
+
+test("the calendar pages through months and lists what came before the tapped day", () => {
+  mountHistory(sample());
+  const prev = () => $("#view .cal-prev");
+  while (!prev().disabled) prev().click();
+  assert.equal(calTitle(), "Декабрь 2025", "back to the first workout and no further");
+  assert.match(dayName(), /^20 декабря/, "paging alone does not change the selected day");
+  $("#view .cal-next").click();
+  assert.equal(calTitle(), "Январь 2026");
+  calDay("2026-01-15").click();
+  assert.match(dayName(), /^15 января/);
+  assert.equal($("#view .hist-day .pg-empty").textContent, i18n.t("history.noneThatDay"));
+  assert.deepEqual(heads(), ["Декабрь 20251 тренировка"]);
+});
+
+test("the history editor shows live totals and saves the edited duration", () => {
+  mountHistory(sample());
+  $("#view .hist-open").click();
+  const totals = () => $$("#sheets .pg-tri strong").map(e => e.textContent);
+  assert.deepEqual(totals(), ["60", "1", "400"]);
+  fire($('#sheets input[inputmode="numeric"]'), "input", "45");
+  assert.equal(totals()[0], "45");
+  $("#sheets .done-btn").click();
+  assert.deepEqual(totals(), ["45", "0", "0"], "unmarked sets leave the totals");
 });

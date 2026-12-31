@@ -61,8 +61,11 @@ export function entryCard(entry, ctx) {
   const isBarbell = /штан|гриф|barbell|bench\s*press|жим\s*лежа|жим\s*лёжа|присед|squat|deadlift|становая|тяга\s*в\s*наклоне/i.test(entry.exerciseName || "") && !/гантел|db|dumbbell|кроссов|кабел|cable|блок/i.test(entry.exerciseName || "");
 
   const setsBox = h("div", { class: "sets" });
-  const weightInputs = new Map();
-  const repsInputs = new Map();
+  // сет → функция, которая показывает новое значение, не перерисовывая строку
+  const showWeight = new Map();
+  const showReps = new Map();
+  const askReps = new Map();
+  const manualButtons = new Map();
   const autoReps = new WeakMap();
   const refreshRows = new Map();
   let currentSet, updatePrevious;
@@ -83,7 +86,7 @@ export function entryCard(entry, ctx) {
       if (s.done || s.isWarmup || entry.sets[fromIdx].isWarmup) continue;
       if (s.weight === oldVal || s.weight == null) {
         s.weight = nv;
-        const inp = weightInputs.get(s); if (inp) inp.value = fmtNum(nv);
+        showWeight.get(s)?.(nv);
       }
     }
   }
@@ -100,7 +103,7 @@ export function entryCard(entry, ctx) {
       if (s.reps == null || autoReps.get(s) === source) {
         autoReps.set(s, source);
         s.reps = nv;
-        const inp = repsInputs.get(s); if (inp) inp.value = fmtNum(nv);
+        showReps.get(s)?.(nv);
       }
     }
   }
@@ -110,14 +113,16 @@ export function entryCard(entry, ctx) {
     const clean = v => v === null ? null
       : key === "reps" ? Math.min(999, Math.max(0, Math.trunc(v))) : Math.min(2000, Math.max(0, round(v)));
     const inp = h("input", { type: "text", inputmode: key === "reps" ? "numeric" : "decimal", autocomplete: "off", enterkeyhint: "done", value: fmtNum(set[key]), placeholder, "aria-label": label });
-    if (key === "weight") weightInputs.set(set, inp);
-    if (key === "reps") repsInputs.set(set, inp);
+    const manual = ctx.live && key === "reps" ? repsControl(set, inp, label, d => bump(d)) : null;
+    const show = v => { inp.value = fmtNum(v); manual?.paint(); };
+    (key === "weight" ? showWeight : showReps).set(set, show);
     function update(value, syncInput) {
       const idx = entry.sets.indexOf(set);
       if (idx < 0) return;
       const old = set[key];
       set[key] = value;
-      if (syncInput) inp.value = fmtNum(value);
+      if (syncInput) show(value);
+      else manual?.paint();
       if (key === "weight") propagateWeight(idx, old);
       else propagateReps(idx);
       ctx.onChange();
@@ -128,7 +133,7 @@ export function entryCard(entry, ctx) {
     // the second one: it would select the first digit, and the next would erase it.
     let selectTimer = null;
     inp.addEventListener("input", () => { clearTimeout(selectTimer); update(clean(parseNum(inp.value)), false); });
-    inp.addEventListener("change", () => { inp.value = fmtNum(set[key]); }); // показываем то, что сохранено
+    inp.addEventListener("change", () => show(set[key])); // показываем то, что сохранено
     inp.addEventListener("focus", () => {
       selectSet(set);
       inp.select();
@@ -183,13 +188,78 @@ export function entryCard(entry, ctx) {
     setupAutoIncrement(minusBtn, -stepSize);
     setupAutoIncrement(plusBtn, stepSize);
 
-    return h("div", { class: "stepper" }, minusBtn, inp, plusBtn);
+    return h("div", { class: "stepper" }, minusBtn, manual?.value, inp, plusBtn);
+  }
+
+  /**
+   * Повторы в текущей тренировке: касание числа только выбирает сет, поэтому показываем обычный текст.
+   * Поле ввода появляется на его месте по кнопке с клавиатурой — иначе телефон открывал бы её при каждом касании.
+   */
+  function repsControl(set, inp, label, bump) {
+    inp.hidden = true;
+    const value = h("div", { class: "reps-value", role: "spinbutton", tabindex: "0", "aria-label": label, "aria-valuemin": "0", "aria-valuemax": "999" });
+    const button = h("button", { class: "reps-manual", type: "button" });
+    // Кнопка не забирает фокус у поля: иначе «Готово» сначала закрыло бы ввод, а затем открыло его снова.
+    button.addEventListener("mousedown", e => e.preventDefault());
+    button.addEventListener("click", () => (inp.hidden ? open() : close()));
+    function paint() {
+      value.textContent = set.reps == null ? "0" : fmtNum(set.reps);
+      value.classList.toggle("is-empty", set.reps == null);
+      value.setAttribute("aria-valuenow", String(set.reps ?? 0));
+      value.setAttribute("aria-valuetext", set.reps == null ? tr("не указано", "not set") : fmtNum(set.reps));
+      if (set.reps > 0) { value.classList.remove("is-missing"); value.removeAttribute("aria-invalid"); }
+    }
+    function sync() {
+      value.hidden = !inp.hidden;
+      button.replaceChildren(icon(inp.hidden ? "keyboard" : "check", 16), inp.hidden ? tr("Ввести", "Type") : t("common.done"));
+      button.setAttribute("aria-label", inp.hidden ? tr("Ввести повторы с клавиатуры", "Type reps") : tr("Закончить ввод повторов", "Finish typing reps"));
+    }
+    function open() {
+      inp.hidden = false;
+      sync();
+      inp.focus(); // сразу, в обработчике касания: позже iOS клавиатуру не откроет
+    }
+    function close(refocus = false) {
+      if (inp.hidden) return;
+      inp.hidden = true; // скрытое поле теряет фокус, и клавиатура закрывается
+      inp.blur();
+      show();
+      if (refocus) value.focus({ preventScroll: true });
+    }
+    function show() { inp.value = fmtNum(set.reps); paint(); sync(); }
+    inp.addEventListener("blur", () => close());
+    inp.addEventListener("keydown", e => {
+      if (e.key !== "Enter" && e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation(); // Enter подтверждает число, а не отмечает сет
+      close(true);
+    });
+    value.addEventListener("focus", () => { if (value.matches(":focus-visible")) selectSet(set); });
+    value.addEventListener("keydown", e => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const step = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
+      if (step) { e.preventDefault(); bump(step); }
+      else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); open(); }
+      else if (/^\d$/.test(e.key)) open(); // цифра попадёт уже в поле и заменит прежнее число
+    });
+    askReps.set(set, () => {
+      selectSet(set);
+      value.classList.add("is-missing");
+      value.setAttribute("aria-invalid", "true");
+      value.focus({ preventScroll: true });
+      value.scrollIntoView?.({ block: "nearest" });
+      toast(tr("Укажите повторы", "Enter the reps"));
+    });
+    manualButtons.set(set, button);
+    paint();
+    sync();
+    return { value, paint };
   }
 
   function attachSwipeDelete(row, bg, iconWrap, onDelete) {
     let startX = 0, startY = 0, dx = 0, swiping = false, crossed = false;
     row.addEventListener("pointerdown", e => {
-      if (e.target.closest("input, button")) return;
+      if (e.target.closest("input, button, .reps-value")) return;
       startX = e.clientX; startY = e.clientY; dx = 0; swiping = false; crossed = false;
       const move = ev => {
         if (ev.pointerId !== e.pointerId) return;
@@ -274,7 +344,7 @@ export function entryCard(entry, ctx) {
 
   function paintSets() {
     setsBox.replaceChildren();
-    refreshRows.clear(); weightInputs.clear(); repsInputs.clear();
+    refreshRows.clear(); showWeight.clear(); showReps.clear(); askReps.clear(); manualButtons.clear();
     let n = 0;
     const wSym = warmupSymbol();
     if (ctx.live && !entry.sets.includes(currentSet)) currentSet = entry.sets.find(s => !s.done) || entry.sets.at(-1);
@@ -306,18 +376,19 @@ export function entryCard(entry, ctx) {
         stepper(set, "reps", 1, "0", t("entry.repsLabel")),
         doneBtn);
 
-      // Кнопка-чип подсказки
-      const hintDiffers = () => set.hint && !set.done && (
+      // Кнопка-чип подсказки. В текущей тренировке её нет: прошлые значения выбранного сета видны в шапке карточки.
+      const showHint = !ctx.live && !!set.hint;
+      const hintDiffers = () => showHint && !set.done && (
         (set.hintWeight != null && set.weight !== set.hintWeight) ||
         (set.hintReps != null && set.reps !== set.hintReps)
       );
-      const hintEl = set.hint
+      const hintEl = showHint
         ? h("button", {
             class: "hint-chip", type: "button", title: t("entry.applyHintTitle"),
             onclick: () => {
               const oldW = set.weight;
-              if (set.hintWeight != null) { set.weight = set.hintWeight; const wi = weightInputs.get(set); if (wi) wi.value = fmtNum(set.weight); propagateWeight(i, oldW); }
-              if (set.hintReps != null) { set.reps = set.hintReps; const ri = repsInputs.get(set); if (ri) ri.value = fmtNum(set.reps); propagateReps(i); }
+              if (set.hintWeight != null) { set.weight = set.hintWeight; showWeight.get(set)?.(set.weight); propagateWeight(i, oldW); }
+              if (set.hintReps != null) { set.reps = set.hintReps; showReps.get(set)?.(set.reps); propagateReps(i); }
               ctx.onChange();
               paintSets();
               toast(t("entry.appliedToast", { hint: localizeHintString(set.hint) }));
@@ -327,7 +398,9 @@ export function entryCard(entry, ctx) {
 
       const prSlot = h("span", { class: "pr-slot" });
       const plateEl = h("span", { class: "plate-math" });
-      const rowB = h("div", { class: "set-sub" }, hintEl, plateEl, prSlot);
+      const rowB = ctx.live
+        ? h("div", { class: "set-sub" }, h("div", { class: "set-info" }, plateEl, prSlot), manualButtons.get(set))
+        : h("div", { class: "set-sub" }, hintEl, plateEl, prSlot);
       const refresh = () => {
         const plates = isBarbell && calcPlates(set.weight, unit);
         plateEl.hidden = !plates;
@@ -337,7 +410,7 @@ export function entryCard(entry, ctx) {
         const pr = checkSetPR(set, unit, ctx.prBaseline, entry, ctx.bodyweightKg);
         prSlot.replaceChildren(pr ? h("span", { class: "pr-badge", title: t("entry.prTitle") }, "PR") : "");
         if (hintEl) hintEl.hidden = !hintDiffers();
-        rowB.hidden = !(pr || plates || hintDiffers());
+        rowB.hidden = !(ctx.live || pr || plates || hintDiffers()); // в тренировке здесь ещё и ручной ввод
         rowB.classList.toggle("has-pr", !!pr);
       };
       refreshRows.set(set, refresh);
@@ -385,6 +458,7 @@ export function entryCard(entry, ctx) {
   function toggleDone(set, row, btn, rowA) {
     if (!set.done && !(set.reps > 0)) {
       haptic("error");
+      if (ctx.live) return askReps.get(set)?.();
       const inputs = rowA.querySelectorAll("input"); inputs[1] && inputs[1].focus(); return;
     }
     clearTimeout(collapseTimer);

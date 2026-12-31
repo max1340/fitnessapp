@@ -127,7 +127,9 @@ test("per-exercise chart counts bodyweight like the records, in the records' uni
   localStorage.setItem("fitness.progress.program", "p");
   const root = document.createElement("main");
   progress.mount(root);
-  const charts = [...root.querySelectorAll("h3.group")].map(x => x.parentElement).filter(x => x.querySelector(':scope > .chart'));
+  [...root.querySelectorAll("button.pg-one")].find(b => b.textContent.includes("По упражнению")).click();
+  const charts = root.querySelectorAll(".prog-charts > div");
+  assert.equal(charts.length, 3);
   const text = i => charts[i].innerHTML.replace(/\s/g, " ");
   const pr = metrics.personalRecords(store.state.sessions).get("pull");
   const lb = v => metrics.formatNum(metrics.fromKg(v, "lb"), 1);
@@ -161,7 +163,7 @@ test("the baseline picker does not offer workouts with no completed sets", () =>
   const root = document.createElement("main");
   progress.mount(root);
   clearSheets();
-  [...root.querySelectorAll("button.btn.small")].find(b => b.textContent === "База").click();
+  root.querySelector(".prog-li .training-link").click();
   assert.equal(document.querySelectorAll("#sheets .list-item").length, 2); // «Авто» и одна тренировка
 });
 

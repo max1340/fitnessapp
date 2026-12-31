@@ -215,7 +215,7 @@ test("finish and undo restore pause and skipped sets",t=>{
     root.querySelector(".finish-btn-top").click();
     const dialog=document.querySelector(".finish-confirm-sheet");
     assert.match(dialog.textContent,/2\/2/);
-    assert.match(dialog.textContent,/10000 lb/); // объём — в единицах из настроек, а не в тоннах
+    assert.match(dialog.textContent,/10\s000\s*lb/); // объём — в единицах из настроек, а не в тоннах
     dialog.querySelector(".btn.primary").click();
     assert.equal(store.state.sessions[0].durationMin,10);
     assert.equal(store.state.sessions[0].entries[0].sets.length,2);

@@ -1,4 +1,4 @@
-import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtNum, fmtRest, icon, debounce, enableDragSort, haptic, fmtRelativeDate, showUndoSnackbar } from "../ui.js";
+import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtGroup, fmtNum, fmtRest, icon, debounce, enableDragSort, haptic, fmtRelativeDate, showUndoSnackbar } from "../ui.js";
 import { state, getSession, getExercise, getProgram, saveProgram, saveSession, deleteSession, activeSession, doneSessions, lastValues, stepFor, uid, unitLabel, userUnit, fmtWeight, warmupSymbol } from "../store.js";
 import { elapsedSec, finishInfo, trackedSets, sessionStats, loadIndex, pickBaseline, compareWithPrevious, personalRecords, formatNum, fromKg, byStart } from "../metrics.js";
 import { entryCard, checkSetPR } from "./entryCard.js";
@@ -317,81 +317,48 @@ export function showSummary(session, { onUndo } = {}) {
         toast(t("workout.templateUpdatedToast"));
       }
     }, t("workout.updateTemplateBtn"));
-    return h("div", { class: "panel" },
+    return h("div", { class: "pg-card" },
       h("small", { class: "muted" }, t("workout.templateDiffNote", { name: program.name })),
       btn);
   })() : null;
 
-  const sign = n => (n > 0 ? "+" : "") + formatNum(n, 1);
-
-  // 1. Четыре сбалансированные карточки 2x2
-  const kpiCard = (label, val, sub = "") => h("div", { class: "summary-kpi-card" },
-    h("span", { class: "summary-kpi-label" }, label),
-    h("strong", { class: "summary-kpi-val" }, val),
-    sub ? h("span", { class: "summary-kpi-sub" }, sub) : null
-  );
-
-  let vsPrevText = "—";
-  let vsPrevSub = t("workout.sumVsPrevSub");
-  if (cmp !== null) {
-    vsPrevText = sign(cmp) + "%";
-    if (cmp === 0) vsPrevSub = t("workout.sumNoChange");
-  } else if (hasPrevious) {
-    vsPrevSub = t("workout.sumNothingToCompare");
-  } else {
-    vsPrevText = t("workout.sumBaselineTitle");
-    vsPrevSub = t("workout.sumBaselineFirst");
-  }
-
+  const unit = userUnit(), u = unitLabel(unit);
+  const sign = n => (n > 0 ? "+" : n < 0 ? "−" : "") + formatNum(Math.abs(n), 1);
+  const compare = cmp !== null
+    ? cmp === 0 ? t("workout.sumSame") : t("workout.sumVsLine", { d: sign(cmp) + "%" })
+    : hasPrevious ? "" : t("workout.sumFirst");
   const completedSets = (session.entries || []).reduce((sum, e) => sum + (e.sets || []).filter(s => s.done).length, 0);
+  const figure = (value, label) => h("div", {}, h("strong", {}, value), h("small", {}, label));
+  const heading = (title, side) => h("div", { class: "training-heading" }, h("h3", {}, title), side ? h("small", {}, side) : null);
 
   let sh;
-  const sheetContent = h("div", { class: "stack" },
-    h("div", { class: "summary-kpi-grid" },
-      kpiCard(t("workout.sumVolume"), fmtWeight(stats.volume, 0)),
-      kpiCard(t("workout.sumBestE1rm"), stats.bestE1rm ? fmtWeight(stats.bestE1rm) : "—"),
-      kpiCard(t("workout.sumLoadIndex"), li ? formatNum(li.li, 1) : "—", base && base.id === session.id ? t("workout.sumBaselineSub") : ""),
-      kpiCard(t("workout.sumVsPrev"), vsPrevText, vsPrevSub)
-    ),
-    h("div", { class: "summary-meta-bar" },
-      h("div", { class: "summary-meta-item" },
-        h("small", {}, t("workout.sumTime")),
-        h("strong", {}, `${session.durationMin ?? "—"} ${t("workout.minUnit")}`)
-      ),
-      h("div", { class: "summary-meta-divider" }),
-      h("div", { class: "summary-meta-item" },
-        h("small", {}, t("workout.sumSetsCompleted")),
-        h("strong", {}, String(completedSets))
-      )
-    ),
-    mapItems.length ? h("div", { class: "panel" },
-      h("div", { class: "row gap", style: "justify-content:space-between; align-items:baseline" },
-        h("h3", { class: "group", style: "margin:0" }, t("workout.musclesWorked")),
-        h("small", { class: "muted" }, t("workout.muscleIntensityLegend"))
-      ),
-      renderBodyMap(mapItems, { compact: true })
-    ) : null,
-    prItems.length ? h("div", { class: "panel" },
-      h("h3", { class: "group" }, t("workout.newPRs")),
-      ...prItems.map(p => h("div", { class: "row gap" }, h("span", { class: "pr-badge" }, "PR"), h("strong", { class: "grow" }, p.name), h("small", { class: "muted" }, p.text)))
-    ) : null,
+  sh = sheet(h("div", { class: "stack pg-stack summary" },
+    h("section", { class: "pg-card" },
+      h("div", {},
+        h("small", { class: "pg-label" }, t("workout.sumVolume")),
+        h("strong", { class: "pg-huge" }, fmtGroup(fromKg(stats.volume || 0, unit)), h("em", {}, u)),
+        compare ? h("small", { class: "summary-compare" }, compare) : null),
+      h("div", { class: "pg-tri pg-tri-2" },
+        figure(String(session.durationMin ?? "—"), t("history.figMinutes", { n: session.durationMin ?? 0 })),
+        figure(String(completedSets), t("progress.figSets", { n: completedSets })),
+        figure(stats.bestE1rm ? formatNum(fromKg(stats.bestE1rm, unit), 1) : "—", t("workout.sumE1rmLabel", { u })),
+        figure(li ? formatNum(li.li, 1) : "—", t(base && base.id === session.id ? "workout.sumLiBase" : "workout.sumLiLabel")))),
+    prItems.length ? [heading(t("workout.sumRecords")), h("div", { class: "pg-list" }, prItems.map(p =>
+      h("div", { class: "pg-row" }, h("span", { class: "pr-badge" }, "PR"),
+        h("span", { class: "pg-main" }, h("strong", {}, p.name), h("small", {}, p.text)))))] : null,
+    mapItems.length ? [heading(t("progress.muscles"), t("workout.mapLegend")), h("section", { class: "pg-card" }, renderBodyMap(mapItems, { compact: true }))] : null,
     syncProgramBlock,
-    h("div", { class: "row gap" },
-      h("button", {
-        class: "btn grow", type: "button",
-        onclick: () => openShareCard(session, { stats, prItems })
-      }, icon("share", 18), t("workout.shareBtn")),
-      h("button", { class: "btn primary grow", type: "button", onclick: () => sh.close() }, t("common.done"))
-    ),
-    onUndo ? h("div", { class: "row center", style: "margin-top:2px" },
-      h("button", {
-        class: "undo-workout-btn", type: "button",
-        onclick: () => { sh.close(); onUndo(); }
-      }, icon("undo", 14), " " + t("workout.undoFinishBtn"))
-    ) : null
-  );
-
-  sh = sheet(sheetContent, { title: t("workout.finishedTitle") });
+    h("div", { class: "pg-foot" },
+      h("button", { class: "btn", type: "button", onclick: () => openShareCard(session, { stats, prItems }) }, icon("share", 18), t("workout.shareBtn")),
+      h("button", { class: "btn primary", type: "button", onclick: () => sh.close() }, t("common.done"))),
+    onUndo ? h("button", {
+      class: "training-link undo-workout-btn", type: "button",
+      onclick: () => { sh.close(); onUndo(); }
+    }, icon("undo", 15), t("workout.undoFinishBtn")) : null
+  ), {
+    title: session.programName || t("workout.freeWorkout"), cls: "page-sheet", bodyClass: "pg-foot-body",
+    sub: (onUndo ? t("workout.finishedTitle") + " · " : "") + fmtDate(session.startedAt, true)
+  });
 }
 
 /* ---------- Подсказка следующего подхода для таймера ---------- */
@@ -418,8 +385,11 @@ function remainingEntries(entries, current) {
   return [...entries.slice(pos + 1), ...entries.slice(0, Math.max(0, pos))].filter(pending);
 }
 const nextEntry = (session, entry) => remainingEntries(session.entries, entry)[0];
-// При возврате из соседнего раздела продолжаем выбранное упражнение. В базу выбор не пишется.
-let recentExercise;
+// При возврате из соседнего раздела и со страницы «Еда» продолжаем выбранное упражнение. В базу выбор не пишется.
+const LS_RECENT = "fitness.live.exercise";
+function recentExercise() {
+  try { return JSON.parse(sessionStorage.getItem(LS_RECENT)); } catch { return null; }
+}
 
 /* ---------- Вид ---------- */
 export function mount(root) {
@@ -430,7 +400,7 @@ export function mount(root) {
   root.append(view);
   const shell = root.closest("#app");
   const topbar = shell?.querySelector(".topbar");
-  let liveHeader, selected, allOpen, queue, pauseBtn, advanceTimer, launchTimer;
+  let liveHeader, selected, queue, queueList, queueRows, pauseBtn, advanceTimer, launchTimer;
   function resetHeader() {
     clearTimeout(advanceTimer);
     clearTimeout(launchTimer);
@@ -817,10 +787,16 @@ export function mount(root) {
     const tick = () => (clockEl.textContent = fmtRest(elapsedSec(session)));
     tick(); clockTimer = setInterval(tick, 1000);
     entriesBox = h("div", { class: "live-editor" });
-    queue = h("section", { class: "training-plan" });
-    allOpen = false;
-    selected = recentExercise?.id === session.id
-      ? session.entries.find(e => e._key === recentExercise.key && !e.skipped) : null;
+    queueRows = new Map();
+    queueList = h("div", { class: "training-list" });
+    queue = h("section", { class: "training-plan" },
+      h("div", { class: "training-heading" }, h("h3", {}, t("nav.exercises"))), queueList);
+    enableDragSort(queueList, keys => {
+      if (keys.length === session?.entries.length) reordered(keys.map(key => session.entries.find(e => e._key === key)));
+    });
+    const recent = recentExercise();
+    selected = recent?.id === session.id
+      ? session.entries.find(e => e._key === recent.key && !e.skipped) : null;
     pauseBtn = h("button", { class: "btn icon pause-btn", type: "button", onclick: togglePause });
     function syncPauseUI() {
       const paused = !!session.pausedAt;
@@ -869,7 +845,6 @@ export function mount(root) {
 
   function choose(entry) {
     selected = entry;
-    allOpen = false;
     paintEntries();
     window.scrollTo(0, 0);
   }
@@ -881,44 +856,42 @@ export function mount(root) {
     paintEntries();
   }
 
+  /** Все упражнения тренировки по порядку. Строки постоянные: меняются только счётчик и выделение. */
   function paintQueue() {
     const entries = session.entries;
-    const remaining = remainingEntries(entries, selected);
-    const showAll = allOpen || !remaining.length;
-    queue.classList.toggle("show-all", showAll);
-    queue.hidden = entries.length < 2 && !entries.some(e => e.skipped);
-    const list = h("div", { class: "training-list" });
-    const heading = h("div", { class: "training-heading" },
-      h("h3", {}, showAll ? t("nav.exercises") : tr("Дальше", "Up next")),
-      remaining.length ? h("button", {
-        class: "training-link", type: "button", "aria-expanded": String(showAll),
-        onclick: () => { allOpen = !allOpen; paintQueue(); }
-      }, showAll ? t("entry.collapse") : tr("Все", "All") + ` (${entries.length})`, icon(showAll ? "up" : "down", 16)) : null);
-    for (const e of showAll ? entries : remaining.slice(0, 2)) {
-      const done = e.sets.filter(s => s.done).length;
-      const complete = done === e.sets.length && !e.skipped;
-      const item = h("div", { class: "training-item", dataset: { key: e._key } },
-        showAll && entries.length > 1 ? h("button", { class: "btn icon drag-handle", type: "button",
-          "aria-label": t("entry.dragExAria"), title: t("entry.dragExTitle") }, icon("drag", 18)) : null,
-        h("button", {
-          type: "button", class: "training-line", "aria-current": e === selected ? "true" : null,
-          onclick: () => {
-            if (e.skipped) { e.skipped = false; persistNow(); }
-            choose(e);
-          }
-        }, h("span", { class: "training-number" }, complete ? icon("check", 16) : entries.indexOf(e) + 1),
-        h("span", { class: "training-name" }, e.exerciseName,
-          h("small", {}, e.skipped ? t("entry.skipped") : getExercise(e.exerciseId)?.muscleGroup || "",
-            e.note ? icon("pencil", 12) : null)),
-        h("span", { class: "training-count" }, e.skipped ? t("entry.restore") : `${done} / ${e.sets.length}`),
-        icon("chevronRight", 15)));
-      list.append(item);
-    }
-    if (showAll) enableDragSort(list, keys => {
-      if (!list.isConnected || keys.length !== entries.length) return;
-      reordered(keys.map(key => entries.find(e => e._key === key)));
+    queue.hidden = !entries.length;
+    for (const [e, row] of queueRows) if (!entries.includes(e)) { row.item.remove(); queueRows.delete(e); }
+    entries.forEach((e, i) => {
+      if (!queueRows.has(e)) queueRows.set(e, queueRow(e));
+      const row = queueRows.get(e);
+      if (queueList.children[i] !== row.item) queueList.insertBefore(row.item, queueList.children[i] || null);
+      row.paint(i);
     });
-    queue.replaceChildren(heading, list);
+  }
+
+  function queueRow(e) {
+    const number = h("span", { class: "training-number" });
+    const detail = h("small", {});
+    const count = h("span", { class: "training-count" });
+    const handle = h("button", { class: "btn icon drag-handle", type: "button",
+      "aria-label": t("entry.dragExAria"), title: t("entry.dragExTitle") }, icon("drag", 18));
+    const line = h("button", {
+      type: "button", class: "training-line",
+      onclick: () => {
+        if (e.skipped) { e.skipped = false; persistNow(); }
+        choose(e);
+      }
+    }, number, h("span", { class: "training-name" }, e.exerciseName, detail), count, icon("chevronRight", 15));
+    return {
+      item: h("div", { class: "training-item", dataset: { key: e._key } }, handle, line),
+      paint(i) {
+        number.textContent = i + 1;
+        if (e === selected) line.setAttribute("aria-current", "true"); else line.removeAttribute("aria-current");
+        handle.hidden = session.entries.length < 2;
+        detail.replaceChildren(e.skipped ? t("entry.skipped") : getExercise(e.exerciseId)?.muscleGroup || "", e.note ? icon("pencil", 12) : "");
+        count.textContent = e.skipped ? t("entry.restore") : `${e.sets.filter(s => s.done).length} / ${e.sets.length}`;
+      }
+    };
   }
 
   function paintEntries() {
@@ -933,7 +906,7 @@ export function mount(root) {
     updateProgress();
     paintQueue();
     if (!entry) return;
-    recentExercise = { id: session.id, key: entry._key };
+    try { sessionStorage.setItem(LS_RECENT, JSON.stringify({ id: session.id, key: entry._key })); } catch { /* только удобство */ }
     const i = entries.indexOf(entry);
     entriesBox.append(entryCard(entry, {
       live: true, index: i, count: entries.length, key: entry._key, collapsible: false,
@@ -941,8 +914,7 @@ export function mount(root) {
       prBaseline: priorPrs.get(entry.exerciseId) || null,
       onChange: () => {
         clearTimeout(advanceTimer);
-        persist(); updateProgress();
-        if (queue.classList.contains("show-all")) paintQueue();
+        persist(); updateProgress(); paintQueue();
       },
       rerender: paintEntries,
       onSetDone: (e, set, pr) => {
@@ -1001,10 +973,6 @@ export function mount(root) {
 
     const { forgotten, finishedAt, durationMin: durMin } = finishInfo(session);
     const st = sessionStats(session);
-    const volStr = userUnit() === "kg" && st.volume >= 10000
-      ? `${formatNum(st.volume / 1000, 1)} ${t("progress.tonUnit")}`
-      : fmtWeight(st.volume || 0, 0);
-
     let prCount = 0;
     for (const e of session.entries || []) {
       const basePr = priorPrs.get(e.exerciseId);
@@ -1014,17 +982,17 @@ export function mount(root) {
     }
 
     let sh;
-    const sheetContent = h("div", { class: "stack finish-confirm-sheet" },
-      h("p", { class: "muted small", style: "margin:0" }, t("workout.confirmFinishPrompt")),
-      h("div", { class: "stats" },
-        h("div", { class: "stat" }, h("small", { class: "muted" }, t("workout.sumSets")), h("strong", {}, `${doneCount}/${totalSets}`)),
-        h("div", { class: "stat" }, h("small", { class: "muted" }, t("workout.sumTime")), h("strong", {}, `${durMin} ${t("workout.minUnit")}`)),
-        h("div", { class: "stat" }, h("small", { class: "muted" }, t("workout.sumVolume")), h("strong", {}, volStr)),
-        prCount > 0 ? h("div", { class: "stat" }, h("small", { class: "muted" }, "PR"), h("strong", {}, String(prCount))) : null
-      ),
-      forgotten ? h("p", { class: "small finish-forgotten", style: "margin:0" }, t("workout.finishForgotten", { ago: agoText(finishedAt) })) : null,
-      undone > 0 ? h("div", { class: "finish-warning", style: "color:var(--accent); font-weight:600; font-size:13px" }, t("workout.confirmFinishIncomplete", { n: undone })) : null,
-      h("div", { class: "stack", style: "margin-top:14px; gap:8px" },
+    const figure = (value, label) => h("div", {}, h("strong", {}, value), h("small", {}, label));
+    const sheetContent = h("div", { class: "stack pg-stack finish-confirm-sheet" },
+      h("section", { class: "pg-card" },
+        h("div", { class: "pg-tri pg-tri-flat" },
+          figure(`${doneCount}/${totalSets}`, t("workout.sumSetsLabel")),
+          figure(String(durMin), t("history.figMinutes", { n: durMin })),
+          figure(fmtGroup(fromKg(st.volume || 0, userUnit())), t("history.figVolume", { u: unitLabel(userUnit()) }))),
+        prCount > 0 ? h("div", { class: "finish-records" }, h("span", { class: "pr-badge" }, "PR"), `${prCount} ${t("workout.newRecords", { n: prCount })}`) : null),
+      undone > 0 ? h("p", { class: "pg-hint finish-warning" }, t("workout.undoneSets", { n: undone })) : null,
+      forgotten ? h("p", { class: "pg-hint finish-forgotten" }, t("workout.finishForgotten", { ago: agoText(finishedAt) })) : null,
+      h("div", { class: "pg-buttons" },
         h("button", { class: "btn primary block", type: "button", onclick: () => { sh.close(); doFinish(); } }, t("workout.confirmFinishBtn")),
         h("button", { class: "btn block", type: "button", onclick: () => sh.close() }, t("workout.continueBtn"))
       )

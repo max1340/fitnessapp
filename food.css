@@ -225,3 +225,17 @@ p.fd-row { padding-block: 14px; }
   .fd-ring .on { transition: none; }
   .fd-shot.busy::after { animation: none; opacity: 0; }
 }
+
+/* Узкий экран: названию блюда больше места, приглашение подключить ИИ видно целиком */
+@media (max-width: 350px) {
+  .fd-view { gap: 18px; padding-inline: 12px; }
+  .fd-kcal.has-goal { width: 184px; height: 184px; }
+  .fd-kcal.has-goal strong { font-size: 44px; }
+  .fd-kcal:not(.has-goal) { padding: 4px 0; }
+  .fd-summary { gap: 16px; }
+  .fd-meal { gap: 10px; padding-inline: 10px; }
+  .fd-meal .fd-thumb { width: 40px; height: 40px; }
+  .fd-meal + .fd-meal::before { left: 60px; }
+  .fd-meal .fd-value { font-size: 14px; }
+  .fd-meal > svg { display: none; }
+}

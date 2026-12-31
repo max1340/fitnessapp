@@ -1,77 +1,7 @@
-// Mobile shell in installed Chrome: real service worker, local server, Firebase stub.
-import http from "node:http";
-import { readFileSync } from "node:fs";
-import { test, before, after } from "node:test";
+// Mobile shell in installed Chrome: updates, Back, icon actions, shortcuts.
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chromium } from "playwright-core";
-
-const TYPES = { ".js": "text/javascript", ".html": "text/html", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".webmanifest": "application/manifest+json" };
-const exercises = Object.fromEntries(Array.from({ length: 45 }, (_, i) => [`e${i}`, { id: `e${i}`, name: `Упражнение ${i}`, muscleGroup: "Грудь", unit: "kg", defaultSets: 3, startWeight: 50, startReps: [8, 8, 8] }]));
-const seed = {
-  exercises,
-  programs: { p1: { id: "p1", name: "Push", items: [{ exerciseId: "e0", sets: 3 }, { exerciseId: "e1", sets: 3 }] } },
-  meta: { settings: { id: "settings", lang: "ru", theme: "dark" } }
-};
-const stub = readFileSync("tests/firebase.stub.js", "utf8").replace("onValue = () => () => {}", "unused = 0") + `
-const seed = ${JSON.stringify(seed)};
-export const onValue = (path, cb) => {
-  const name = path.split("/").pop();
-  const extra = localStorage.getItem("test:programName");
-  if (extra) seed.programs.p1.name = extra;
-  const timer = setTimeout(() => cb({ val: () => seed[name] || null }), Number(localStorage.getItem("test:delay") || 0));
-  return () => clearTimeout(timer);
-};
-export const MIN_PASSWORD_LEN = 8, waitForInitialAuth = async () => ({ uid: "tester1", displayName: "A", email: "t@example.org" }), onAuthChange = () => () => {};
-`;
-
-let version = "v1", legacy = false, server, browser, url;
-
-before(async () => {
-  server = http.createServer((req, res) => {
-    let path = new URL(req.url, "http://x").pathname;
-    if (path === "/") path = "/index.html";
-    if (!/^\/(js\/(views\/)?|icons\/)?[\w.-]+\.(js|html|css|webmanifest|svg|png)$/.test(path)) { res.writeHead(404); return res.end(); }
-    res.setHeader("Content-Type", TYPES[path.slice(path.lastIndexOf("."))]);
-    res.setHeader("Cache-Control", "no-store");
-    if (path === "/js/auth.js" || path === "/js/stub.js") return res.end(stub);
-    let body;
-    try { body = readFileSync("." + path); } catch { res.writeHead(404); return res.end(); }
-    if (path === "/sw.js") {
-      body = String(body).replace(/const CACHE_VERSION = "v\d+"/, `const CACHE_VERSION = "${version}"`).replace(/const CDN = \[[\s\S]*?\];/, "const CDN = [];");
-      if (legacy) body += `\nself.addEventListener("install", () => self.skipWaiting());`;
-    }
-    if (path === "/js/db.js") body = String(body).replace(/https:\/\/www\.gstatic\.com\/[^"]+/g, "./stub.js");
-    if (path === "/js/timer.js") body = String(body) + `\n// release ${version}`;
-    res.end(body);
-  });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  url = `http://127.0.0.1:${server.address().port}/`;
-  browser = await chromium.launch({ channel: "chrome", headless: true });
-});
-after(async () => { await browser?.close(); server?.close(); });
-
-async function app(t, { sw = false } = {}) {
-  version = "v1"; legacy = false;
-  const context = await browser.newContext({
-    viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, locale: "ru-RU",
-    serviceWorkers: sw ? "allow" : "block",
-    userAgent: "Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Mobile Safari/537.36"
-  });
-  t.after(() => context.close());
-  await context.route(/fonts\.(googleapis|gstatic)\.com/, r => r.abort());
-  const errors = [];
-  const open = async (hash = "") => {
-    const page = await context.newPage();
-    page.setDefaultTimeout(6000);
-    page.on("pageerror", e => errors.push(e.message));
-    await page.goto(url + hash);
-    await page.locator("#nav a").first().waitFor();
-    await page.locator("#splash").waitFor({ state: "detached" });
-    return page;
-  };
-  t.after(() => assert.deepEqual(errors, []));
-  return open;
-}
+import { app, published, sheets, settle, activeName, workout } from "./shell.harness.js";
 
 /* ---------- Updates ---------- */
 const UPDATE_BTN = "#toast .toast-btn";
@@ -87,7 +17,7 @@ async function watchReloads(page) {
   return count;
 }
 async function release(page, name) {
-  version = name;
+  published.version = name;
   await page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => r.update()));
 }
 const hasWaiting = page => page.evaluate(() => navigator.serviceWorker.getRegistration().then(r => !!r.waiting));
@@ -149,7 +79,7 @@ test("a worker that skips waiting (v76) does not reload the page", async t => {
   const page = await (await app(t, { sw: true }))();
   await controlled(page);
   const loads = await watchReloads(page);
-  legacy = true;
+  published.legacy = true;
   await release(page, "v2");
   await page.waitForTimeout(2000);
   assert.equal(loads.n, 0);
@@ -172,7 +102,7 @@ test("a cancelled rest reminder does not hold the update back", async t => {
 /* ---------- Startup redraws ---------- */
 test("server data equal to the cache does not redraw the screen", async t => {
   const page = await (await app(t))();
-  for (const [hash, selector] of [["#/workout", ".home-hero"], ["#/programs", ".card"]]) {
+  for (const [hash, selector] of [["#/workout", ".home-hero"], ["#/programs", ".prog-row"]]) {
     await page.evaluate(h => { location.hash = h; localStorage.setItem("test:delay", "1500"); }, hash);
     await page.reload();
     await page.locator(selector).first().evaluate(el => { el.dataset.first = "1"; });
@@ -185,9 +115,7 @@ test("server data equal to the cache does not redraw the screen", async t => {
 });
 
 /* ---------- Back ---------- */
-const sheets = page => page.locator(".sheet-wrap:not(.closing)");
 const position = page => page.evaluate(() => navigation.currentEntry.index);
-const settle = page => page.waitForTimeout(350);
 async function back(page) { await page.evaluate(() => history.back()); await settle(page); }
 const openSheet = (page, title, options = "{}") => page.evaluate(([title, options]) =>
   import("/js/ui.js").then(ui => { ui.sheet(ui.h("p", {}, title), { title, ...eval(`(${options})`) }); }), [title, options]);
@@ -195,7 +123,7 @@ const openSheet = (page, title, options = "{}") => page.evaluate(([title, option
 async function onPrograms(t) {
   const page = await (await app(t))();
   await page.locator('#nav a[data-route="programs"]').click();
-  await page.locator(".card").first().waitFor();
+  await page.locator(".prog-row").first().waitFor();
   return { page, start: await position(page) };
 }
 const route = page => page.evaluate(() => location.hash);
@@ -348,14 +276,13 @@ test("leaving for another section from a sheet does not leave a dead Back step",
 
 /* ---------- Quick actions of the app icon ---------- */
 const shotDir = process.env.SHELL_SHOTS;
-const active = page => page.evaluate(() => import("/js/store.js").then(s => s.activeSession()?.programName ?? null));
 
 test("icon: start offers the programs and the chosen one begins", async t => {
   const page = await (await app(t))("#/start");
   await sheets(page).first().waitFor();
   assert.equal(await route(page), "#/workout");
   assert.deepEqual(await page.locator(".sheet .home-dd-item-title").allTextContents(), ["Push", "Свободная тренировка"]);
-  assert.equal(await active(page), null, "nothing starts by itself");
+  assert.equal(await activeName(page), null, "nothing starts by itself");
   await settle(page);
   if (shotDir) await page.screenshot({ path: shotDir + "/start.png" });
   await back(page);
@@ -365,7 +292,7 @@ test("icon: start offers the programs and the chosen one begins", async t => {
   await page.evaluate(() => { location.hash = "#/start"; }); // the installed app is already open
   await page.locator(".sheet .home-dd-item").first().tap();
   await page.locator(".set .done-btn").first().waitFor();
-  assert.equal(await active(page), "Push");
+  assert.equal(await activeName(page), "Push");
   await page.evaluate(() => { location.hash = "#/start"; });
   await settle(page);
   assert.equal(await sheets(page).count(), 0, "a running workout is simply shown");
@@ -406,63 +333,7 @@ test("icon: weight waits for the records, then takes one number", async t => {
   assert.deepEqual(await saved(), [78.4], "one record a day");
 });
 
-/* ---------- Live workout and navigation ---------- */
-for (const [theme, width] of [["light", 320], ["dark", 390]]) {
-  test(`workout in ${theme}: all tabs remain pages, edited exercise survives navigation`, async t => {
-    const page = await (await app(t))();
-    await page.setViewportSize({ width, height: 844 });
-    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-    await page.locator(".training-heading button").click();
-    await page.locator(".training-map svg").first().waitFor();
-    await page.locator(".training-heading button").click();
-    assert.equal(await page.locator(".training-line").count(), 2);
-    await page.locator(".home-orb-btn").click();
-    await page.locator(".training-item .training-line").first().click();
-    const title = page.locator(".live-title");
-    assert.equal(await title.textContent(), "Упражнение 1");
-    const rows = page.locator(".live-entry .set");
-    assert.equal(await rows.count(), 3);
-    await rows.nth(1).locator("input").first().fill("102,5");
-    assert.equal(await rows.nth(1).locator(".step:visible").count(), 4);
-    assert.equal(await page.locator(".live-entry .step:visible").count(), 4);
-    assert.ok(await rows.nth(1).locator("input").first().evaluate(el => el.scrollWidth <= el.clientWidth));
-    await page.locator(".live-tools button").last().click();
-    await page.locator(".entry-note").fill("Техника");
-    for (const route of ["programs", "exercises", "progress", "history", "workout"]) {
-      await page.locator(`#nav a[data-route="${route}"]`).click();
-      await page.locator(`#nav a.active[data-route="${route}"]`).waitFor();
-      assert.equal(new URL(page.url()).hash, "#/" + route);
-      assert.equal(await sheets(page).count(), 0);
-      assert.equal(await page.locator(".live-heading").count(), Number(route === "workout"));
-    }
-    assert.equal(await title.textContent(), "Упражнение 1");
-    assert.equal(await page.locator(".entry-note").inputValue(), "Техника");
-    assert.equal((await rows.nth(1).locator("input").first().inputValue()).replace(",", "."), "102.5");
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  });
-}
-
-test("workout: automatically advance, restore a skipped exercise and add sets", async t => {
-  const page = await workout(t);
-  for (let i = 0; i < 3; i++) await page.locator(".is-current .done-btn").click();
-  await page.locator(".live-title", { hasText: "Упражнение 1" }).waitFor();
-  await page.locator(".live-more").click();
-  await page.getByRole("button", { name: "Пропустить упражнение" }).click();
-  await page.locator(".training-line", { hasText: "Вернуть" }).click();
-  assert.equal(await page.locator(".live-title").textContent(), "Упражнение 1");
-  await page.locator(".add-set-btn").click();
-  assert.equal(await page.locator(".set").count(), 4);
-  await page.locator(".add-warmup-btn").click();
-  assert.ok(await page.locator(".set.is-current.warm").count());
-});
-
 /* ---------- Keyboard during a workout ---------- */
-async function workout(t) {
-  const page = await (await app(t))();
-  await page.locator(".home-orb-btn").click();
-  await page.locator(".set .done-btn").first().waitFor();
-  return page;
-}
 const done = page => page.locator(".set.done").count();
 const finishButton = page => page.getByRole("button", { name: /^Завершить/ }).first();
 

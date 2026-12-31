@@ -1,10 +1,10 @@
-import { h, clear, sheet, confirmDialog, toast, parseNum, fmtRest, icon, iconBtn, enableDragSort, haptic, showUndoSnackbar, dismissUndo } from "../ui.js";
+import { h, clear, sheet, confirmDialog, toast, fmtRest, fmtRelativeDate, icon, iconBtn, enableDragSort, haptic, showUndoSnackbar, dismissUndo } from "../ui.js";
 import { movement } from "../bodyMap.js";
-import { state, saveProgram, deleteProgram, getExercise, activeSession, uid, saveExercise, COMMON_LIBRARY_EXERCISES, userUnit } from "../store.js";
+import { state, saveProgram, deleteProgram, getExercise, activeSession, doneSessions, uid, saveExercise, COMMON_LIBRARY_EXERCISES, userUnit } from "../store.js";
 import { pickExercise } from "./exercises.js";
 import { startSession } from "./workout.js";
 import { renderBodyMap } from "../bodyMap.js";
-import { t, isEn, plural } from "../i18n.js";
+import { t, isEn } from "../i18n.js";
 
 export const PROGRAM_TEMPLATES = [
   {
@@ -148,30 +148,46 @@ function repBounds(value) {
 
 /** Выбор целевых повторов: пресеты и свой диапазон. Значение меняется только действием пользователя. */
 function targetRepsField(it, onChange) {
+  let ownOpen = !REP_PRESETS.includes(it.targetReps || DEFAULT_REPS);
   const chips = REP_PRESETS.map(value => h("button", {
     type: "button",
     class: "builder-reps-chip",
     onclick: () => {
+      ownOpen = false;
       set(value);
       fillInputs();
+      paint();
       haptic("light");
     }
   }, value));
+  const ownChip = h("button", {
+    type: "button",
+    class: "builder-reps-chip builder-reps-own",
+    onclick: () => {
+      ownOpen = true;
+      paint();
+      from.focus();
+      from.select();
+    }
+  }, t("builder.repsOwn"));
   const input = key => h("input", {
     type: "text", inputmode: "numeric", pattern: "[0-9]*", maxlength: "3",
     class: "builder-reps-input", "aria-label": t(key)
   });
   const from = input("builder.repsFrom");
   const to = input("builder.repsTo");
-  const tip = h("span", { class: "builder-reps-tip" });
+  const own = h("div", { class: "builder-reps-custom" },
+    h("span", {}, t("builder.repsCustom")), from, h("span", { "aria-hidden": "true" }, "–"), to);
+  const tip = h("small", { class: "builder-reps-tip" });
 
   function paint() {
     const current = it.targetReps || DEFAULT_REPS;
-    chips.forEach(chip => {
-      const on = chip.textContent === current;
+    for (const chip of [...chips, ownChip]) {
+      const on = chip === ownChip ? ownOpen : !ownOpen && chip.textContent === current;
       chip.classList.toggle("active", on);
       chip.setAttribute("aria-pressed", String(on));
-    });
+    }
+    own.hidden = !ownOpen;
     tip.textContent = getRepTip(current);
   }
   function fillInputs() {
@@ -202,16 +218,9 @@ function targetRepsField(it, onChange) {
   fillInputs();
 
   return h("div", { class: "builder-reps" },
-    h("span", { class: "builder-field-label" }, t("builder.targetReps")),
-    h("div", { class: "builder-reps-presets" }, ...chips),
-    h("div", { class: "builder-reps-custom" },
-      h("span", {}, t("builder.repsCustom")),
-      from,
-      h("span", { "aria-hidden": "true" }, "–"),
-      to
-    ),
-    tip
-  );
+    h("small", { class: "pg-label" }, t("programs.reps")),
+    h("div", { class: "pg-chips" }, ...chips, ownChip),
+    own, tip);
 }
 
 function calcProgramStats(items) {
@@ -301,628 +310,309 @@ function getProgramAnalysis(items) {
   return findings;
 }
 
+const REST_PRESETS = [60, 90, 120, 150, 180];
+
+/** Подпись и единая капсула [ −  значение  + ]. */
+const stepperField = (label, valueEl, onStep) => h("div", { class: "pg-field" },
+  h("small", { class: "pg-label" }, label),
+  h("div", { class: "pg-stepper" },
+    h("button", { type: "button", "aria-label": label + " −", onclick: () => onStep(-1) }, icon("minus", 16)),
+    valueEl,
+    h("button", { type: "button", "aria-label": label + " +", onclick: () => onStep(1) }, icon("plus", 16))));
+
 export function openProgramEditor(program) {
   const isNew = !program;
   const p = program ? JSON.parse(JSON.stringify(program)) : { name: "", items: [] };
   p.items.forEach(it => (it._key = it._key || uid()));
 
   let dirty = false;
-  let activeTab = "exercises"; // "exercises" | "balance" | "templates"
-  const expandedKeys = new Set(p.items.length > 0 ? [p.items[0]._key] : []);
+  let activeTab = "items"; // "items" | "balance" | "templates"
+  let openKey = p.items[0]?._key ?? null; // раскрыто всегда не больше одного упражнения
   let selectedTemplateId = PROGRAM_TEMPLATES[0].id;
-  let liveDebounce = null;
-  let savedTimer = null;
+
+  const progTitle = () => p.name || t("builder.defaultProgName");
+  const metaText = h("span", {});
+  const statusDot = h("span", { class: "builder-status-dot" });
+  const statusText = h("span", { class: "sr-only", "aria-live": "polite" });
 
   function setDirty(isDirty) {
     dirty = isDirty;
-    if (statusDot) {
-      if (dirty) {
-        statusDot.className = "builder-status-dot dirty";
-        statusLabel.textContent = t("builder.statusDirty");
-      } else {
-        statusDot.className = "builder-status-dot saved";
-        statusLabel.textContent = t("builder.statusSaved");
-      }
-    }
+    statusDot.className = "builder-status-dot" + (dirty ? " dirty" : "");
+    statusText.textContent = dirty ? t("builder.statusDirty") : "";
+  }
+  function paintMeta() {
+    const stats = calcProgramStats(p.items);
+    metaText.textContent = t("builder.meta", { n: stats.exerciseCount, sets: stats.totalSets, min: stats.estMinutes });
+  }
+  function changed() {
+    setDirty(true);
+    paintMeta();
   }
 
-  // Header Elements
-  const titleText = h("span", { class: "builder-title-text" }, p.name || t("builder.defaultProgName"));
-  const pencilBtn = h("button", {
-    type: "button",
-    class: "builder-pencil-btn",
-    "aria-label": t("common.rename"),
-    onclick: (e) => { e.stopPropagation(); openRenameSheet(); }
-  }, icon("edit", 16));
-
-  const titleBtn = h("button", {
-    type: "button",
-    class: "builder-title-btn",
-    onclick: openRenameSheet
-  }, titleText, pencilBtn);
-
-  const statusDot = h("span", { class: "builder-status-dot " + (dirty ? "dirty" : "saved") });
-  const statusLabel = h("span", {}, dirty ? t("builder.statusDirty") : t("builder.statusSaved"));
-  const statusChip = h("div", { class: "builder-status-chip", "aria-live": "polite" }, statusDot, statusLabel);
-
-  const closeBtn = h("button", {
-    type: "button",
-    class: "builder-close-btn",
-    "aria-label": t("common.close"),
-    onpointerdown: (e) => e.stopPropagation(),
-    onclick: (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      sh.requestClose();
-    }
-  }, icon("x", 16));
-
-  // Live Meta string
-  const liveMetaEl = h("div", { class: "builder-live-meta" });
-
-  function scheduleLiveMeta() {
-    if (liveDebounce) clearTimeout(liveDebounce);
-    liveDebounce = setTimeout(() => {
-      const stats = calcProgramStats(p.items);
-      liveMetaEl.textContent = t("builder.liveMeta", {
-        time: stats.estMinutes,
-        ex: stats.exerciseCount,
-        sets: stats.totalSets
-      });
-      tabBtn1.textContent = t("builder.tabExercisesCount", { n: stats.exerciseCount });
-    }, 150);
-  }
-
-  // Tabs segmented control
-  const thumb = h("div", { class: "builder-tab-thumb" });
-  const tabBtn1 = h("button", {
-    type: "button",
-    class: "builder-tab-btn",
-    role: "tab",
-    "aria-selected": "true",
-    onclick: () => switchTab("exercises")
-  }, t("builder.tabExercisesCount", { n: p.items.length }));
-
-  const tabBtn2 = h("button", {
-    type: "button",
-    class: "builder-tab-btn",
-    role: "tab",
-    "aria-selected": "false",
-    onclick: () => switchTab("balance")
-  }, t("builder.tabBalance"));
-
-  const tabBtn3 = h("button", {
-    type: "button",
-    class: "builder-tab-btn",
-    role: "tab",
-    "aria-selected": "false",
-    onclick: () => switchTab("templates")
-  }, t("builder.tabTemplates"));
-
-  const segmentedControl = h("div", { class: "builder-segmented-control", role: "tablist" },
-    thumb,
-    tabBtn1,
-    tabBtn2,
-    tabBtn3
-  );
-
-  const tabsStickyWrap = h("div", { class: "builder-tabs-sticky" }, segmentedControl);
+  const TABS = [["items", "builder.tabItems"], ["balance", "builder.tabBalance"], ["templates", "builder.tabTemplates"]];
+  const tabButtons = TABS.map(([id, key]) => h("button", {
+    type: "button", role: "tab", "aria-selected": String(id === activeTab), onclick: () => switchTab(id)
+  }, t(key)));
 
   function switchTab(tab) {
     activeTab = tab;
-    const tabIdx = tab === "exercises" ? 0 : (tab === "balance" ? 1 : 2);
-    thumb.style.transform = `translateX(${tabIdx * 100}%)`;
-    tabBtn1.setAttribute("aria-selected", tab === "exercises" ? "true" : "false");
-    tabBtn2.setAttribute("aria-selected", tab === "balance" ? "true" : "false");
-    tabBtn3.setAttribute("aria-selected", tab === "templates" ? "true" : "false");
+    TABS.forEach(([id], i) => tabButtons[i].setAttribute("aria-selected", String(id === tab)));
     haptic("light");
     paintPane();
   }
 
-  const paneContainer = h("div", { class: "builder-content" });
+  const pane = h("div", { class: "builder-content" });
 
-  // Tab 1: Exercises
+  function addItem() {
+    pickExercise(ex => {
+      const it = {
+        _key: uid(),
+        exerciseId: ex.id,
+        name: ex.name,
+        muscleGroup: ex.muscleGroup,
+        sets: ex.defaultSets || 3,
+        targetReps: DEFAULT_REPS,
+        restSec: ex.defaultRestSec || 120,
+        note: ""
+      };
+      p.items.push(it);
+      openKey = it._key;
+      changed();
+      renderItemsTab();
+      revealOpen();
+    });
+  }
+  /** Раскрытая строка не должна уехать под шапку или кнопку «Сохранить». */
+  function revealOpen() {
+    setTimeout(() => pane.querySelector(".builder-ex-item.is-open")?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }), 260);
+  }
+
+  // Вкладка 1: состав
   function renderItemsTab() {
-    clear(paneContainer);
-
-    if (p.items.length === 0) {
-      const emptyState = h("div", { class: "builder-empty-state" },
-        icon("drag", 48),
-        h("div", { class: "builder-empty-title" }, t("builder.emptyTitle")),
-        h("div", { class: "builder-empty-sub" }, t("builder.emptySub")),
-        h("div", { class: "builder-empty-actions" },
-          h("button", {
-            type: "button",
-            class: "btn primary block",
-            style: "height: 44px; font-weight: 600;",
-            onclick: () => {
-              pickExercise(ex => {
-                p.items.push({
-                  _key: uid(),
-                  exerciseId: ex.id,
-                  name: ex.name,
-                  muscleGroup: ex.muscleGroup,
-                  sets: ex.defaultSets || 3,
-                  targetReps: DEFAULT_REPS,
-                  restSec: ex.defaultRestSec || 120,
-                  note: ""
-                });
-                expandedKeys.add(p.items[p.items.length - 1]._key);
-                setDirty(true);
-                scheduleLiveMeta();
-                renderItemsTab();
-              });
-            }
-          }, t("builder.emptyAdd")),
-          h("button", {
-            type: "button",
-            class: "btn block",
-            style: "height: 44px;",
-            onclick: () => switchTab("templates")
-          }, t("builder.emptyTpl"))
-        )
-      );
-      paneContainer.append(emptyState);
+    clear(pane);
+    if (!p.items.length) {
+      pane.append(h("div", { class: "pg-empty" },
+        h("strong", {}, t("builder.emptyTitle")),
+        h("p", {}, t("builder.emptySub")),
+        h("button", { type: "button", class: "btn primary block", onclick: addItem }, t("builder.emptyAdd")),
+        h("button", { type: "button", class: "btn block", onclick: () => switchTab("templates") }, t("builder.emptyTpl"))));
       return;
     }
 
-    const listEl = h("div", { class: "builder-ex-list" });
-
-    p.items.forEach((it, idx) => {
-      const ex = getExercise(it.exerciseId);
-      const isExpanded = expandedKeys.has(it._key);
-
-      const itemCard = h("div", {
-        class: "builder-ex-item" + (isExpanded ? " is-open" : ""),
-        "data-key": it._key
-      });
-
-      // Accordion Header
-      const dragHandle = h("div", {
-        class: "builder-drag-handle drag-handle",
-        "aria-label": t("entry.dragExAria"),
-        title: t("entry.dragExTitle")
-      }, icon("drag", 16));
-
-      const idxEl = h("span", { class: "builder-ex-idx" }, String(idx + 1));
-      const nameEl = h("span", { class: "builder-ex-name" }, ex ? (isEn() ? ex.nameEn || ex.name : ex.name) : it.name);
-      const muscleEl = h("span", { class: "builder-ex-muscle" }, (ex ? ex.muscleGroup : it.muscleGroup || "").toUpperCase());
-      const infoEl = h("div", { class: "builder-ex-info" }, nameEl, muscleEl);
-
-      const fmtSummary = () => `${it.sets || 3} × ${it.targetReps || DEFAULT_REPS}`;
-      const summaryEl = h("span", { class: "builder-ex-summary" }, fmtSummary());
-      const chevronEl = h("span", { class: "builder-chevron" }, icon("down", 18));
-
-      const headerRight = h("div", { class: "builder-ex-header-right" }, summaryEl, chevronEl);
-      const headerLeft = h("div", { class: "builder-ex-header-left" }, dragHandle, idxEl, infoEl);
-
-      const headerBtn = h("div", {
-        class: "builder-ex-header",
-        role: "button",
-        "aria-expanded": isExpanded ? "true" : "false",
-        onclick: (e) => {
-          if (e.target.closest(".drag-handle")) return;
-          if (expandedKeys.has(it._key)) {
-            expandedKeys.delete(it._key);
-            itemCard.classList.remove("is-open");
-            headerBtn.setAttribute("aria-expanded", "false");
-          } else {
-            expandedKeys.add(it._key);
-            itemCard.classList.add("is-open");
-            headerBtn.setAttribute("aria-expanded", "true");
-          }
-          haptic("light");
-        }
-      }, headerLeft, headerRight);
-
-      // Accordion Body: Compact & Clean Layout
-      // Col 1: Sets Stepper
-      const setsVal = h("span", { class: "builder-stepper-val" }, String(it.sets || 3));
-      const setsMinus = h("button", {
-        type: "button",
-        class: "builder-stepper-btn",
-        "aria-label": t("builder.setsLabel") + " -",
-        onclick: () => {
-          it.sets = Math.max(1, (it.sets || 3) - 1);
-          setsVal.textContent = String(it.sets);
-          summaryEl.textContent = fmtSummary();
-          setDirty(true);
-          scheduleLiveMeta();
-          haptic("light");
-        }
-      }, icon("minus", 16));
-
-      const setsPlus = h("button", {
-        type: "button",
-        class: "builder-stepper-btn",
-        "aria-label": t("builder.setsLabel") + " +",
-        onclick: () => {
-          it.sets = Math.min(20, (it.sets || 3) + 1);
-          setsVal.textContent = String(it.sets);
-          summaryEl.textContent = fmtSummary();
-          setDirty(true);
-          scheduleLiveMeta();
-          haptic("light");
-        }
-      }, icon("plus", 16));
-
-      const setsStepper = h("div", { class: "builder-stepper" }, setsMinus, setsVal, setsPlus);
-
-      // Col 2: Rest Stepper & Chips
-      const restPresets = [
-        { sec: 60, label: "1:00" },
-        { sec: 90, label: "1:30" },
-        { sec: 120, label: "2:00" },
-        { sec: 150, label: "2:30" },
-        { sec: 180, label: "3:00" }
-      ];
-      const curRest = it.restSec != null ? it.restSec : 120;
-      const restValEl = h("span", { class: "builder-stepper-val" }, fmtRest(curRest));
-
-      let presetButtons = [];
-      function updateRestPresetStyles(val) {
-        presetButtons.forEach(b => {
-          b.classList.toggle("active", b._sec === val);
-        });
-        restValEl.textContent = fmtRest(val);
+    const listEl = h("div", { class: "pg-list builder-ex-list" });
+    const setOpen = key => {
+      openKey = key;
+      for (const row of listEl.children) {
+        const on = row.dataset.key === key;
+        row.classList.toggle("is-open", on);
+        row.querySelector(".builder-ex-header").setAttribute("aria-expanded", String(on));
       }
-
-      presetButtons = restPresets.map(preset => {
-        const btn = h("button", {
-          type: "button",
-          class: "builder-rest-chip" + (curRest === preset.sec ? " active" : ""),
-          onclick: () => {
-            it.restSec = preset.sec;
-            updateRestPresetStyles(preset.sec);
-            setDirty(true);
-            scheduleLiveMeta();
-            haptic("light");
-          }
-        }, preset.label);
-        btn._sec = preset.sec;
-        return btn;
-      });
-
-      const restMinus = h("button", {
-        type: "button",
-        class: "builder-stepper-btn",
-        "aria-label": t("builder.restLabel") + " -",
-        onclick: () => {
-          it.restSec = Math.max(15, (it.restSec || 120) - 15);
-          updateRestPresetStyles(it.restSec);
-          setDirty(true);
-          scheduleLiveMeta();
-          haptic("light");
-        }
-      }, icon("minus", 16));
-
-      const restPlus = h("button", {
-        type: "button",
-        class: "builder-stepper-btn",
-        "aria-label": t("builder.restLabel") + " +",
-        onclick: () => {
-          it.restSec = Math.min(600, (it.restSec || 120) + 15);
-          updateRestPresetStyles(it.restSec);
-          setDirty(true);
-          scheduleLiveMeta();
-          haptic("light");
-        }
-      }, icon("plus", 16));
-
-      const restStepper = h("div", { class: "builder-stepper" }, restMinus, restValEl, restPlus);
-
-      // Compact 2-column grid for Sets & Rest
-      const compactGrid = h("div", { class: "builder-compact-grid" },
-        h("div", { class: "builder-field-compact" },
-          h("span", { class: "builder-field-label" }, t("builder.setsLabel")),
-          setsStepper
-        ),
-        h("div", { class: "builder-field-compact" },
-          h("span", { class: "builder-field-label" }, t("builder.restLabel")),
-          restStepper
-        )
-      );
-
-      const restChipsRow = h("div", { class: "builder-rest-chips-wrap" }, ...presetButtons);
-
-      const repsField = targetRepsField(it, () => {
-        summaryEl.textContent = fmtSummary();
-        setDirty(true);
-      });
-
-      // Note Input
-      const noteInput = h("input", {
-        type: "text",
-        class: "builder-note-input",
-        value: it.note || "",
-        placeholder: t("builder.notePlaceholder")
-      });
-      noteInput.addEventListener("input", () => {
-        it.note = noteInput.value;
-        setDirty(true);
-      });
-
-      // Actions
-      const dupBtn = h("button", {
-        type: "button",
-        class: "builder-btn-subtle",
-        onclick: () => {
-          const clone = JSON.parse(JSON.stringify(it));
-          clone._key = uid();
-          p.items.splice(p.items.indexOf(it) + 1, 0, clone);
-          expandedKeys.add(clone._key);
-          setDirty(true);
-          scheduleLiveMeta();
-          renderItemsTab();
-          haptic("light");
-        }
-      }, icon("copy", 14), t("builder.duplicate"));
-
-      const removeBtn = h("button", {
-        type: "button",
-        class: "builder-btn-quiet-danger",
-        onclick: () => {
-          const at = p.items.indexOf(it);
-          const removed = p.items.splice(at, 1)[0];
-          expandedKeys.delete(it._key);
-          setDirty(true);
-          scheduleLiveMeta();
-          renderItemsTab();
-          haptic("light");
-          showUndoSnackbar(t("builder.itemDeleted"), t("common.undo"), () => {
-            p.items.splice(at, 0, removed);
-            expandedKeys.add(removed._key);
-            setDirty(true);
-            scheduleLiveMeta();
-            renderItemsTab();
-          }, 10000);
-        }
-      }, icon("trash", 14), t("builder.removeEx"));
-
-      const actionsRow = h("div", { class: "builder-item-actions" }, dupBtn, removeBtn);
-
-      const collapseEl = h("div", { class: "builder-ex-collapse", role: "region" },
-        h("div", { class: "builder-ex-body" },
-          compactGrid,
-          restChipsRow,
-          repsField,
-          noteInput,
-          actionsRow
-        )
-      );
-
-      itemCard.append(headerBtn, collapseEl);
-      listEl.append(itemCard);
-    });
-
-    enableDragSort(listEl, (newKeys) => {
+      haptic("light");
+      if (key) revealOpen();
+    };
+    p.items.forEach((it, idx) => listEl.append(itemRow(it, idx, setOpen)));
+    enableDragSort(listEl, newKeys => {
       const map = new Map(p.items.map(it => [it._key, it]));
       p.items = newKeys.map(k => map.get(k)).filter(Boolean);
-      setDirty(true);
-      scheduleLiveMeta();
-      [...listEl.children].forEach((child, i) => {
-        const idEl = child.querySelector(".builder-ex-idx");
-        if (idEl) idEl.textContent = String(i + 1);
-      });
+      changed();
     });
 
-    // Dashed Add Exercise button
-    const addDashedBtn = h("button", {
-      type: "button",
-      class: "builder-add-dashed",
-      onclick: () => {
-        pickExercise(ex => {
-          p.items.push({
-            _key: uid(),
-            exerciseId: ex.id,
-            name: ex.name,
-            muscleGroup: ex.muscleGroup,
-            sets: ex.defaultSets || 3,
-            targetReps: "8-10",
-            restSec: ex.defaultRestSec || 120,
-            note: ""
-          });
-          expandedKeys.add(p.items[p.items.length - 1]._key);
-          setDirty(true);
-          scheduleLiveMeta();
-          renderItemsTab();
-        });
-      }
-    }, icon("plus", 16), t("builder.addExDashed"));
-
-    paneContainer.append(listEl, addDashedBtn);
+    pane.append(listEl, h("button", { type: "button", class: "pg-add", onclick: addItem }, icon("plus", 18), t("builder.addExDashed")));
   }
 
-  // Tab 2: Balance
+  function itemRow(it, idx, setOpen) {
+    const ex = getExercise(it.exerciseId);
+    const name = (ex ? (isEn() ? ex.nameEn || ex.name : ex.name) : it.name) || t("programs.exDeleted");
+    const isOpen = openKey === it._key;
+
+    const summaryEl = h("span", { class: "builder-ex-summary" });
+    const paintSummary = () => { summaryEl.textContent = `${it.sets || 3} × ${it.targetReps || DEFAULT_REPS}`; };
+    paintSummary();
+
+    const setsVal = h("strong", {}, String(it.sets || 3));
+    const setsField = stepperField(t("programs.sets"), setsVal, d => {
+      it.sets = Math.max(1, Math.min(20, (it.sets || 3) + d));
+      setsVal.textContent = String(it.sets);
+      paintSummary();
+      changed();
+      haptic("light");
+    });
+
+    const restVal = h("strong", {});
+    const restChips = REST_PRESETS.map(sec => h("button", { type: "button", onclick: () => setRest(sec) }, fmtRest(sec)));
+    const paintRest = () => {
+      const cur = it.restSec ?? 120;
+      restVal.textContent = fmtRest(cur);
+      REST_PRESETS.forEach((sec, i) => {
+        restChips[i].classList.toggle("active", sec === cur);
+        restChips[i].setAttribute("aria-pressed", String(sec === cur));
+      });
+    };
+    const setRest = sec => {
+      it.restSec = sec;
+      paintRest();
+      changed();
+      haptic("light");
+    };
+    const restField = stepperField(t("builder.restLabel"), restVal, d => setRest(Math.max(15, Math.min(600, (it.restSec || 120) + d * 15))));
+    paintRest();
+
+    const note = h("input", { type: "text", value: it.note || "", placeholder: t("builder.notePlaceholder"), "aria-label": t("builder.note") });
+    note.addEventListener("input", () => { it.note = note.value; setDirty(true); });
+
+    const replace = () => pickExercise(next => {
+      const at = p.items.indexOf(it), before = { ...it };
+      if (next.id === it.exerciseId || at < 0) return;
+      Object.assign(it, { exerciseId: next.id, name: next.name, muscleGroup: next.muscleGroup });
+      changed();
+      renderItemsTab();
+      showUndoSnackbar(t("builder.replaced"), t("common.undo"), () => {
+        Object.assign(it, before);
+        changed();
+        renderItemsTab();
+      }, 10000);
+    }, { preferMuscle: ex?.muscleGroup || it.muscleGroup || "" });
+
+    const duplicate = () => {
+      const clone = { ...JSON.parse(JSON.stringify(it)), _key: uid() };
+      p.items.splice(p.items.indexOf(it) + 1, 0, clone);
+      openKey = clone._key;
+      changed();
+      renderItemsTab();
+      revealOpen();
+      haptic("light");
+    };
+
+    const remove = () => {
+      const at = p.items.indexOf(it);
+      p.items.splice(at, 1);
+      openKey = null;
+      changed();
+      renderItemsTab();
+      haptic("light");
+      showUndoSnackbar(t("builder.itemDeleted"), t("common.undo"), () => {
+        p.items.splice(at, 0, it);
+        openKey = it._key;
+        changed();
+        renderItemsTab();
+      }, 10000);
+    };
+
+    return h("div", { class: "builder-ex-item" + (isOpen ? " is-open" : ""), "data-key": it._key },
+      h("div", { class: "pg-row" },
+        h("span", { class: "drag-handle", role: "img", "aria-label": t("entry.dragExAria"), title: t("entry.dragExTitle") }, icon("drag", 18)),
+        h("button", {
+          type: "button", class: "builder-ex-header pg-tap", "aria-expanded": String(isOpen),
+          onclick: () => setOpen(openKey === it._key ? null : it._key)
+        },
+          h("span", { class: "builder-ex-idx" }, String(idx + 1)),
+          h("span", { class: "pg-main" }, h("strong", {}, name), h("small", {}, ex ? ex.muscleGroup : it.muscleGroup || "")),
+          summaryEl,
+          h("span", { class: "pg-chev" }, icon("down", 16)))),
+      h("div", { class: "builder-ex-collapse", role: "region", "aria-label": name },
+        h("div", { class: "builder-ex-body" },
+          h("div", { class: "pg-two" }, setsField, restField),
+          h("div", { class: "pg-chips builder-rest-chips", role: "group", "aria-label": t("builder.restLabel") }, ...restChips),
+          targetRepsField(it, () => { paintSummary(); setDirty(true); }),
+          h("label", { class: "pg-note" }, icon("pencil", 15), note),
+          h("div", { class: "builder-item-actions" },
+            h("button", { type: "button", class: "builder-replace", onclick: replace }, icon("swap", 16), t("builder.replace")),
+            h("button", { type: "button", class: "builder-copy", onclick: duplicate }, icon("copy", 16), t("builder.copy")),
+            h("button", { type: "button", class: "builder-remove live-destructive", onclick: remove }, icon("trash", 16), t("builder.removeEx"))))));
+  }
+
+  // Вкладка 2: баланс
   function renderBalanceTab() {
-    clear(paneContainer);
+    clear(pane);
     const stats = calcProgramStats(p.items);
+    const muscles = [...stats.byMuscle].sort((a, b) => b.sets - a.sets);
     const findings = getProgramAnalysis(p.items);
-
-    // Section 1: Coverage
-    const coverageTitle = h("div", { class: "builder-section-title" }, t("builder.coverageTitle"));
-    const bodyMapNode = renderBodyMap(stats.byMuscle, { compact: false });
-
-    const silhouettesBlock = h("div", { class: "builder-silhouettes-block" },
-      bodyMapNode
-    );
-
-    // Muscle volume distribution bars
-    const sortedMuscles = [...stats.byMuscle].sort((a, b) => b.sets - a.sets);
-    const volumeRows = sortedMuscles.map(m => {
-      const pct = stats.totalSets > 0 ? Math.round((m.sets / stats.totalSets) * 100) : 0;
-      return h("div", { class: "builder-volume-row" },
-        h("div", { class: "builder-volume-meta" },
-          h("span", { class: "builder-volume-name" }, m.muscle),
-          h("span", { class: "builder-volume-val" }, t("builder.volumeSetsPct", { sets: m.sets, pct }))
-        ),
-        h("div", { class: "builder-volume-track" },
-          h("div", { class: "builder-volume-fill", style: `width: ${pct}%;` })
-        )
-      );
-    });
-
-    const volumeList = h("div", { class: "builder-volume-list" },
-      volumeRows.length > 0 ? volumeRows : h("div", { style: "font-size: 13px; color: var(--ink-2);" }, t("builder.emptySub"))
-    );
-
-    const coverageSection = h("div", { class: "builder-section" },
-      coverageTitle,
-      silhouettesBlock,
-      volumeList
-    );
-
-    // Section 2: Program Analysis
-    const analysisTitle = h("div", { class: "builder-section-title" }, t("builder.analysisTitle"));
-    const findingItems = findings.map(f => h("div", { class: "builder-finding-item" },
-      h("span", { class: "builder-finding-dot " + f.type }),
-      h("span", {}, f.text)
-    ));
-
-    const findingsList = h("div", { class: "builder-findings-list" }, ...findingItems);
-    const analysisSection = h("div", { class: "builder-section" },
-      analysisTitle,
-      findingsList
-    );
-
-    paneContainer.append(coverageSection, analysisSection);
+    pane.append(
+      h("div", { class: "pg-card" },
+        renderBodyMap(stats.byMuscle, { compact: false }),
+        muscles.length
+          ? h("div", { class: "muscle-bars" }, muscles.map(m => {
+              const pct = stats.totalSets > 0 ? Math.round((m.sets / stats.totalSets) * 100) : 0;
+              return h("div", { class: "muscle-row" },
+                h("div", { class: "muscle-head" }, h("strong", {}, m.muscle), h("small", { class: "muted" }, t("builder.volumeSetsPct", { sets: m.sets, pct }))),
+                h("div", { class: "muscle-track" }, h("div", { class: "muscle-fill", style: `width: ${pct}%;` })));
+            }))
+          : h("p", { class: "muted small" }, t("builder.emptySub"))));
+    if (findings.length) pane.append(
+      h("div", { class: "training-heading" }, h("h3", {}, t("builder.analysis"))),
+      h("div", { class: "pg-list" }, findings.map(f => h("div", { class: "builder-finding" },
+        h("span", { class: "builder-finding-dot " + f.type, "aria-hidden": "true" }), h("span", {}, f.text)))));
   }
 
-  // Tab 3: Templates
+  // Вкладка 3: шаблоны
   function renderTemplatesTab() {
-    clear(paneContainer);
-
-    const notice = h("div", { class: "builder-tpl-notice" }, t("builder.tplNotice"));
-    const list = h("div", { class: "builder-tpl-list" });
-
-    PROGRAM_TEMPLATES.forEach(tpl => {
-      const isSelected = selectedTemplateId === tpl.id;
-      const card = h("div", {
-        class: "builder-tpl-card" + (isSelected ? " selected" : ""),
-        onclick: () => {
-          if (selectedTemplateId !== tpl.id) {
-            selectedTemplateId = tpl.id;
-            renderTemplatesTab();
-            haptic("light");
-          }
-        }
-      });
-
-      const radioInner = h("div", { class: "builder-tpl-radio-inner" });
-      const radio = h("div", { class: "builder-tpl-radio" }, radioInner);
-
-      const titleEl = h("div", { class: "builder-tpl-title" }, isEn() ? tpl.nameEn : tpl.nameRu);
-      const tagEl = h("div", { class: "builder-tpl-tag" }, isEn() ? tpl.tagEn : tpl.tagRu);
-      const textWrap = h("div", { style: "display: flex; flex-direction: column; gap: 2px;" }, titleEl, tagEl);
-
-      const header = h("div", { class: "builder-tpl-header" }, radio, textWrap);
-
-      const previewItems = tpl.items.map((it, i) => {
-        const name = isEn() ? it.nameEn || it.name : it.name;
-        return h("div", {}, `${i + 1}. ${name} — ${it.sets} ${isEn() ? (it.sets === 1 ? "set" : "sets") : plural(it.sets, "сет", "сета", "сетов")}`);
-      });
-      const previewList = h("div", { class: "builder-tpl-preview" }, ...previewItems);
-
-      card.append(header, previewList);
-
-      if (isSelected) {
-        const applyBtn = h("button", {
-          type: "button",
-          class: "builder-tpl-apply-btn",
-          onclick: (e) => {
-            e.stopPropagation();
-            openTemplateDiffConfirm(tpl);
-          }
-        }, t("builder.applyTpl"));
-        card.append(applyBtn);
-      }
-
-      list.append(card);
-    });
-
-    paneContainer.append(notice, list);
+    clear(pane);
+    const setsText = n => t("common.setsCount", { n });
+    pane.append(h("p", { class: "pg-hint" }, t("builder.tplNotice")),
+      h("div", { class: "pg-list" }, PROGRAM_TEMPLATES.map(tpl => {
+        const on = selectedTemplateId === tpl.id;
+        return h("div", { class: "builder-tpl" + (on ? " selected" : "") },
+          h("button", {
+            type: "button", class: "pg-row pg-tap", "aria-expanded": String(on),
+            onclick: () => { selectedTemplateId = on ? null : tpl.id; renderTemplatesTab(); haptic("light"); }
+          },
+            h("span", { class: "pg-main" },
+              h("strong", {}, isEn() ? tpl.nameEn : tpl.nameRu),
+              h("small", {}, isEn() ? tpl.tagEn : tpl.tagRu)),
+            h("span", { class: "pg-chev" }, icon("down", 16))),
+          on ? h("div", { class: "builder-tpl-body" },
+            h("p", { class: "muted small" }, isEn() ? tpl.descEn : tpl.descRu),
+            h("ol", {}, tpl.items.map(it => h("li", {}, h("span", {}, isEn() ? it.nameEn || it.name : it.name), h("small", {}, setsText(it.sets))))),
+            h("button", { type: "button", class: "btn primary block builder-tpl-apply-btn", onclick: () => openTemplateDiffConfirm(tpl) }, t("builder.applyTpl"))) : null);
+      })));
   }
 
   function openTemplateDiffConfirm(tpl) {
-    let diffSheet;
-    diffSheet = sheet(
-      h("div", { class: "stack", style: "gap: 16px; padding: 8px 0;" },
-        h("div", { style: "display: flex; flex-direction: column; gap: 6px;" },
-          h("h3", { style: "margin: 0; font-size: 18px; font-weight: 700;" }, t("builder.tplDiffTitle")),
-          h("p", { style: "margin: 0; font-size: 14px; color: var(--ink-2); line-height: 1.45;" },
-            t("builder.tplDiffText", { from: p.items.length, to: tpl.items.length })
-          )
-        ),
-        h("div", { style: "display: flex; flex-direction: column; gap: 10px; margin-top: 8px;" },
-          h("button", {
-            type: "button",
-            class: "btn primary block",
-            style: "height: 48px; font-weight: 600;",
-            onclick: () => {
-              diffSheet.close();
-              const backup = JSON.parse(JSON.stringify(p.items));
-              p.items = tpl.items.map(it => {
-                ensureExerciseInStore(it);
-                return {
-                  _key: uid(),
-                  exerciseId: it.exerciseId,
-                  name: it.name,
-                  muscleGroup: it.muscleGroup,
-                  sets: it.sets || 3,
-                  targetReps: it.targetReps || "8-10",
-                  restSec: it.restSec || 120,
-                  note: ""
-                };
-              });
-              setDirty(true);
-              switchTab("exercises");
-              scheduleLiveMeta();
-              haptic("success");
-              showUndoSnackbar(
-                t("builder.tplAppliedToast", { name: isEn() ? tpl.nameEn : tpl.nameRu }),
-                t("common.undo"),
-                () => {
-                  p.items = backup;
-                  setDirty(true);
-                  scheduleLiveMeta();
-                  renderItemsTab();
-                  toast(t("builder.tplUndone"));
-                },
-                10000
-              );
-            }
-          }, t("builder.tplDiffOk")),
-          h("button", {
-            type: "button",
-            class: "btn block",
-            style: "height: 48px;",
-            onclick: () => diffSheet.close()
-          }, t("common.cancel"))
-        )
-      ),
-      { title: "" }
-    );
+    const apply = () => {
+      diffSheet.close();
+      const backup = JSON.parse(JSON.stringify(p.items)), wasOpen = openKey;
+      p.items = tpl.items.map(it => {
+        ensureExerciseInStore(it);
+        return {
+          _key: uid(),
+          exerciseId: it.exerciseId,
+          name: it.name,
+          muscleGroup: it.muscleGroup,
+          sets: it.sets || 3,
+          targetReps: it.targetReps || DEFAULT_REPS,
+          restSec: it.restSec || 120,
+          note: ""
+        };
+      });
+      openKey = null;
+      changed();
+      switchTab("items");
+      haptic("success");
+      showUndoSnackbar(t("builder.tplAppliedToast", { name: isEn() ? tpl.nameEn : tpl.nameRu }), t("common.undo"), () => {
+        p.items = backup;
+        openKey = wasOpen;
+        changed();
+        switchTab("items");
+        toast(t("builder.tplUndone"));
+      }, 10000);
+    };
+    const diffSheet = sheet(h("div", { class: "stack" },
+      h("p", { class: "muted" }, t("builder.tplDiffText", { from: p.items.length, to: tpl.items.length })),
+      h("div", { class: "pg-buttons" },
+        h("button", { type: "button", class: "btn primary block", onclick: apply }, t("builder.tplDiffOk")),
+        h("button", { type: "button", class: "btn block", onclick: () => diffSheet.close() }, t("common.cancel")))),
+      { title: t("builder.tplDiffTitle") });
   }
 
   function paintPane() {
-    if (activeTab === "exercises") renderItemsTab();
+    if (activeTab === "items") renderItemsTab();
     else if (activeTab === "balance") renderBalanceTab();
-    else if (activeTab === "templates") renderTemplatesTab();
+    else renderTemplatesTab();
   }
 
-  // Rename bottom sheet
   function openRenameSheet() {
-    let renSheet;
-    const renInput = h("input", {
-      type: "text",
-      class: "input",
-      style: "height: 44px; width: 100%; box-sizing: border-box; font-size: 15px; font-weight: 600;",
-      value: p.name,
-      placeholder: t("builder.renamePlaceholder"),
-      autocomplete: "off"
-    });
-
-    const quickPresets = [
+    const input = h("input", { type: "text", value: p.name, placeholder: t("builder.renamePlaceholder"), "aria-label": t("builder.renameTitle"), autocomplete: "off" });
+    const presets = [
       { label: t("builder.chipFullbodyA"), val: isEn() ? "Full Body A" : "Фулбоди А" },
       { label: t("builder.chipFullbodyB"), val: isEn() ? "Full Body B" : "Фулбоди Б" },
       { label: t("builder.chipUpper"), val: isEn() ? "Upper Body" : "Верх тела" },
@@ -932,64 +622,29 @@ export function openProgramEditor(program) {
       { label: t("builder.chipLegs"), val: isEn() ? "Leg Day" : "День ног" },
       { label: t("builder.chipArms"), val: isEn() ? "Arms & Shoulders" : "Руки и плечи" }
     ];
-
-    const chipsWrap = h("div", { class: "builder-rename-chips" },
-      ...quickPresets.map(preset => h("button", {
-        type: "button",
-        class: "builder-rename-chip",
-        onclick: () => {
-          renInput.value = preset.val;
-          haptic("light");
-          renInput.focus();
-        }
-      }, preset.label))
-    );
-
-    const doneBtn = h("button", {
-      type: "button",
-      class: "btn primary block",
-      style: "height: 48px; font-weight: 600; margin-top: 14px;",
-      onclick: () => {
-        const val = renInput.value.trim();
-        p.name = val;
-        titleText.textContent = val || t("builder.defaultProgName");
-        setDirty(true);
-        renSheet.close();
-      }
-    }, t("builder.renameSave"));
-
-    renSheet = sheet(
-      h("div", { class: "stack", style: "gap: 14px; padding: 8px 0;" },
-        h("div", { style: "display: flex; flex-direction: column; gap: 4px;" },
-          h("h3", { style: "margin: 0; font-size: 18px; font-weight: 700;" }, t("builder.renameTitle")),
-          h("p", { style: "margin: 0; font-size: 13px; color: var(--ink-2);" }, t("builder.renameSub"))
-        ),
-        renInput,
-        chipsWrap,
-        doneBtn
-      ),
-      { title: "" }
-    );
-    setTimeout(() => renInput.focus(), 150);
+    const done = () => {
+      p.name = input.value.trim();
+      sh.titleEl.textContent = progTitle();
+      setDirty(true);
+      renSheet.close();
+    };
+    input.addEventListener("keydown", e => { if (e.key === "Enter") done(); });
+    const renSheet = sheet(h("div", { class: "stack" },
+      input,
+      h("div", { class: "pg-chips pg-chips-wrap" }, presets.map(x => h("button", {
+        type: "button", onclick: () => { input.value = x.val; haptic("light"); input.focus(); }
+      }, x.label))),
+      h("button", { type: "button", class: "btn primary block", onclick: done }, t("builder.renameSave"))),
+      { title: t("builder.renameTitle") });
+    setTimeout(() => input.focus(), 150);
   }
 
-  // Delete confirm bottom sheet (with exact name re-typing)
+  /** Удаление подтверждают, введя название программы. */
   function openDeleteConfirmSheet() {
-    const progName = (p.name || t("builder.defaultProgName")).trim();
-    let delSheet;
-    const delInput = h("input", {
-      type: "text",
-      class: "input",
-      style: "height: 44px; width: 100%; box-sizing: border-box; font-size: 14px;",
-      placeholder: t("builder.deleteConfirmPlaceholder"),
-      autocomplete: "off"
-    });
-
+    const progName = progTitle().trim();
+    const input = h("input", { type: "text", placeholder: t("builder.deleteConfirmPlaceholder"), "aria-label": t("builder.deleteConfirmPlaceholder"), autocomplete: "off" });
     const confirmBtn = h("button", {
-      type: "button",
-      class: "btn danger block",
-      style: "height: 48px; font-weight: 600;",
-      disabled: true,
+      type: "button", class: "btn primary danger block", disabled: true,
       onclick: () => {
         dirty = false;
         delSheet.close();
@@ -998,235 +653,149 @@ export function openProgramEditor(program) {
         toast(t("programs.deletedToast"));
       }
     }, t("builder.deleteConfirmBtn"));
-
-    delInput.addEventListener("input", () => {
-      confirmBtn.disabled = delInput.value.trim() !== progName;
-    });
-
-    delSheet = sheet(
-      h("div", { class: "stack", style: "gap: 16px; padding: 8px 0;" },
-        h("div", { style: "display: flex; flex-direction: column; gap: 6px;" },
-          h("h3", { style: "margin: 0; font-size: 18px; font-weight: 700; color: #ef4444;" }, t("builder.deleteConfirmTitle")),
-          h("p", { style: "margin: 0; font-size: 14px; color: var(--ink-2); line-height: 1.45;" },
-            t("builder.deleteConfirmText", { name: progName })
-          )
-        ),
-        delInput,
-        confirmBtn
-      ),
-      { title: "" }
-    );
-    setTimeout(() => delInput.focus(), 150);
+    input.addEventListener("input", () => { confirmBtn.disabled = input.value.trim() !== progName; });
+    const delSheet = sheet(h("div", { class: "stack" },
+      h("p", { class: "muted" }, t("builder.deleteConfirmText", { name: progName })), input, confirmBtn),
+      { title: t("builder.deleteConfirmTitle") });
+    setTimeout(() => input.focus(), 150);
   }
 
-  // Save operation
-  function save(closeAfter = true) {
-    const nm = (p.name || "").trim() || t("builder.defaultProgName");
-    p.name = nm;
-    const cleanItems = p.items.map(({ _key, ...rest }) => ({
-      exerciseId: rest.exerciseId,
-      sets: rest.sets || 3,
-      targetReps: rest.targetReps ?? DEFAULT_REPS,
-      restSec: rest.restSec ?? null,
-      note: rest.note || ""
-    }));
+  function openEditorMenu() {
+    const act = fn => () => { menu.close(); fn(); };
+    const menu = sheet(h("div", { class: "live-options" },
+      h("button", { type: "button", onclick: act(openRenameSheet) }, icon("pencil", 20), t("common.rename")),
+      h("button", { type: "button", class: "live-destructive builder-delete", onclick: act(openDeleteConfirmSheet) }, icon("trash", 20), t("builder.deleteProg"))),
+      { title: progTitle() });
+  }
 
-    saveProgram({ ...p, name: nm, items: cleanItems });
+  function save() {
+    const name = progTitle().trim();
+    p.name = name;
+    const items = p.items.map(it => ({
+      exerciseId: it.exerciseId,
+      sets: it.sets || 3,
+      targetReps: it.targetReps ?? DEFAULT_REPS,
+      restSec: it.restSec ?? null,
+      note: it.note || ""
+    }));
+    saveProgram({ ...p, name, items });
     setDirty(false);
     haptic("success");
     toast(t("builder.savedToast"));
-
-    if (closeAfter) {
-      sh.close();
-    }
+    sh.close();
   }
 
-  // Sticky footer
-  const saveBtn = h("button", {
-    type: "button",
-    class: "builder-btn-save",
-    onclick: () => save(true)
-  }, icon("check", 18), t("builder.saveChanges"));
-
-  const deleteBtn = !isNew ? h("button", {
-    type: "button",
-    class: "builder-btn-delete",
-    "aria-label": t("builder.deleteProg"),
-    onclick: openDeleteConfirmSheet
-  }, icon("trash", 18)) : null;
-
-  const stickyFoot = h("div", { class: "builder-sticky-footer" },
-    saveBtn,
-    deleteBtn
-  );
-
-  const studioContainer = h("div", { class: "builder-studio" },
-    liveMetaEl,
-    tabsStickyWrap,
-    paneContainer,
-    stickyFoot
-  );
-
-  const sh = sheet(studioContainer, {
-    title: "",
-    full: true, bodyClass: "no-pad builder-sheet-body",
-    onClose: dismissUndo, // «Отменить» относится к закрытому редактору и уже ничего бы не вернуло
-    beforeClose: async () => {
-      if (!dirty) return true;
-      return new Promise((resolve) => {
-        let userAction = null;
-        const confirmSheet = sheet(
-          h("div", { class: "stack", style: "gap: 16px; padding: 8px 0;" },
-            h("div", { style: "display: flex; flex-direction: column; gap: 6px;" },
-              h("h3", { style: "margin: 0; font-size: 18px; font-weight: 700;" }, t("builder.unsavedTitle")),
-              h("p", { style: "margin: 0; font-size: 14px; color: var(--ink-2); line-height: 1.45;" }, t("builder.unsavedText"))
-            ),
-            h("div", { style: "display: flex; flex-direction: column; gap: 10px; margin-top: 8px;" },
-              h("button", {
-                type: "button",
-                class: "btn primary block",
-                style: "height: 48px; font-weight: 600;",
-                onclick: () => {
-                  userAction = "save";
-                  confirmSheet.close();
-                }
-              }, t("builder.unsavedSave")),
-              h("button", {
-                type: "button",
-                class: "btn block",
-                style: "height: 48px; color: #ef4444; border-color: rgba(239, 68, 68, 0.2); background: rgba(239, 68, 68, 0.08);",
-                onclick: () => {
-                  userAction = "discard";
-                  confirmSheet.close();
-                }
-              }, t("builder.unsavedDiscard")),
-              h("button", {
-                type: "button",
-                class: "btn block",
-                style: "height: 48px;",
-                onclick: () => {
-                  userAction = "stay";
-                  confirmSheet.close();
-                }
-              }, t("builder.unsavedStay"))
-            )
-          ),
-          {
-            title: "",
-            onClose: async () => {
-              if (userAction === "save") {
-                await save(true);
-                dirty = false;
-                resolve(true);
-              } else if (userAction === "discard") {
-                dirty = false;
-                resolve(true);
-              } else {
-                resolve(false);
-              }
-            }
-          }
-        );
+  /** «Сохранить / Отменить правки / Продолжить». true — редактор можно закрыть. */
+  function askUnsaved() {
+    return new Promise(resolve => {
+      let choice = null;
+      const pick = value => () => { choice = value; confirmSheet.close(); };
+      const confirmSheet = sheet(h("div", { class: "stack" },
+        h("p", { class: "muted" }, t("builder.unsavedText")),
+        h("div", { class: "pg-buttons" },
+          h("button", { type: "button", class: "btn primary block", onclick: pick("save") }, t("builder.unsavedSave")),
+          h("button", { type: "button", class: "btn block", onclick: pick("stay") }, t("builder.unsavedStay")),
+          h("button", { type: "button", class: "btn block pg-danger", onclick: pick("discard") }, t("builder.unsavedDiscard")))), {
+        title: t("builder.unsavedTitle"),
+        onClose: () => {
+          if (choice === "save") save();
+          if (choice) dirty = choice === "stay" ? dirty : false;
+          resolve(choice === "save" || choice === "discard");
+        }
       });
-    }
-  });
-
-  // Mount custom clean header on sheet
-  const head = sh.el.querySelector(".sheet-head");
-  if (head) {
-    clear(head);
-    head.className = "sheet-head builder-sheet-header";
-    const grabber = h("div", { class: "sheet-grab", "aria-hidden": "true" });
-    const headerLeft = h("div", { class: "builder-header-left" }, titleBtn, statusChip);
-    head.append(grabber, headerLeft, closeBtn);
+    });
   }
 
-  // Initial render
-  const stats = calcProgramStats(p.items);
-  liveMetaEl.textContent = t("builder.liveMeta", {
-    time: stats.estMinutes,
-    ex: stats.exerciseCount,
-    sets: stats.totalSets
+  paintMeta();
+  const sh = sheet(h("div", { class: "builder-studio" },
+    h("div", { class: "builder-tabs-sticky" }, h("div", { class: "pg-seg", role: "tablist" }, ...tabButtons)),
+    pane,
+    h("div", { class: "pg-foot builder-sticky-footer" },
+      h("button", { type: "button", class: "btn primary builder-btn-save", onclick: save }, statusDot, t("common.save"), statusText),
+      isNew ? null : iconBtn("more", t("common.actions"), openEditorMenu, "pg-round"))), {
+    title: progTitle(), sub: metaText, cls: "page-sheet", full: true, bodyClass: "builder-sheet-body",
+    actions: iconBtn("pencil", t("common.rename"), openRenameSheet),
+    onClose: dismissUndo, // «Отменить» относится к закрытому редактору и уже ничего бы не вернуло
+    beforeClose: () => !dirty || askUnsaved()
   });
   paintPane();
 }
 
 export function mount(root) {
-  const list = h("div", { class: "list" });
-  const showArchived = h("input", { type: "checkbox", class: "ios-switch" });
+  let archiveOpen = false;
+  const view = h("div", { class: "stack pg-stack" });
 
   function openProgramMenu(p) {
-    let menuSheet;
-    menuSheet = sheet(h("div", { class: "stack" },
-      h("h3", { style: "margin:0" }, p.name),
+    const act = fn => () => { menu.close(); fn(); };
+    const menu = sheet(h("div", { class: "live-options" },
       h("button", {
-        class: "btn block",
-        type: "button",
-        onclick: () => {
-          menuSheet.close();
+        type: "button", onclick: act(() => {
           saveProgram({ ...p, id: uid(), name: p.name + t("programs.copySuffix"), baselineSessionId: null });
           toast(t("programs.duplicatedToast"));
           paint();
-        }
-      }, icon("copy", 16), t("programs.menuDuplicate")),
+        })
+      }, icon("copy", 20), t("programs.menuDuplicate")),
       h("button", {
-        class: "btn block",
-        type: "button",
-        onclick: async () => {
-          menuSheet.close();
+        type: "button", onclick: act(async () => {
           if (p.archived || await confirmDialog(t("programs.archiveConfirm", { name: p.name }), { ok: t("programs.archive") })) {
             saveProgram({ ...p, archived: !p.archived });
             paint();
           }
-        }
-      }, icon("archive", 16), p.archived ? t("programs.menuUnarchive") : t("programs.menuArchive")),
+        })
+      }, icon("archive", 20), p.archived ? t("programs.menuUnarchive") : t("programs.menuArchive")),
       h("button", {
-        class: "btn danger block",
-        type: "button",
-        onclick: async () => {
-          menuSheet.close();
+        type: "button", class: "live-destructive", onclick: act(async () => {
           if (await confirmDialog(t("programs.deleteConfirm", { name: p.name }), { ok: t("common.delete"), danger: true })) {
             deleteProgram(p.id);
             toast(t("programs.deletedToast"));
             paint();
           }
-        }
-      }, icon("trash", 16), t("programs.menuDelete"))
-    ), { title: t("programs.menuTitle") });
+        })
+      }, icon("trash", 20), t("programs.menuDelete"))), { title: p.name });
   }
 
   const paint = () => {
-    clear(list);
+    clear(view);
     const act = activeSession();
-    const items = state.programs.filter(p => showArchived.checked || !p.archived).sort((a, b) => a.name.localeCompare(b.name));
-    if (!items.length) list.append(h("p", { class: "empty" }, t("programs.emptyList")));
-    for (const p of items) {
-      const names = p.items.map(i => getExercise(i.exerciseId)?.name).filter(Boolean);
-      const isCurrentActive = act && act.programId === p.id;
-      list.append(h("div", { class: "card" + (p.archived ? " archived" : "") },
-        h("button", { class: "card-main", type: "button", onclick: () => openProgramEditor(p) },
-          h("strong", {}, p.name + (p.archived ? t("programs.archivedSuffix") : "")),
-          h("small", { class: "muted" }, t("programs.cardSub", { count: p.items.length, names: names.join(", ") || "—" }))),
-        h("div", { class: "row card-actions" },
-          !p.archived && (!act || isCurrentActive) ? h("button", {
-            class: "btn small primary card-start-btn",
-            style: "border-radius:10px !important; -webkit-border-radius:10px !important; width:auto !important; min-height:36px !important; height:36px !important; max-height:36px !important; display:inline-flex !important; flex-direction:row !important; align-items:center !important; justify-content:center !important; gap:6px !important; padding:0 16px !important; aspect-ratio:auto !important; font-size:13px !important; font-weight:700 !important; background:var(--fg) !important; color:var(--bg) !important; border:1px solid var(--fg) !important; box-shadow:none !important; flex:0 0 auto !important;",
-            type: "button",
-            onclick: () => {
-              haptic("medium");
-              if (!act) startSession(p);
-              sessionStorage.setItem("fitness.openActive", "1");
-              location.hash = "#/workout";
-            }
-          }, icon("play", 14), isCurrentActive ? t("programs.resume") : t("programs.start")) : h("span", { class: "grow" }),
-          h("div", { class: "card-icons" },
-            iconBtn("edit", t("common.edit"), () => openProgramEditor(p)),
-            iconBtn("more", t("programs.menuTitle"), () => openProgramMenu(p))))));
-    }
+    const last = new Map();
+    for (const s of doneSessions()) last.set(s.programId, Math.max(last.get(s.programId) || 0, s.startedAt));
+
+    const row = p => {
+      const isCurrent = act?.programId === p.id;
+      const sets = p.items.reduce((n, it) => n + (Number(it.sets) || 3), 0);
+      const when = isCurrent ? t("programs.now") : last.has(p.id) ? fmtRelativeDate(last.get(p.id)) : t("programs.never");
+      const startLabel = isCurrent ? t("programs.resume") : t("programs.start");
+      return h("div", { class: "pg-row prog-row" + (p.archived ? " is-archived" : "") },
+        h("button", { class: "pg-main pg-tap", type: "button", onclick: () => openProgramEditor(p) },
+          h("strong", {}, p.name),
+          h("small", {}, [t("exercises.groupCount", { n: p.items.length }), t("common.setsCount", { n: sets }), when].join(" · "))),
+        iconBtn("more", `${t("programs.menuTitle")}: ${p.name}`, () => openProgramMenu(p), "pg-dots"),
+        !p.archived && (!act || isCurrent) ? iconBtn("play", `${startLabel}: ${p.name}`, () => {
+          haptic("medium");
+          if (!act) startSession(p);
+          sessionStorage.setItem("fitness.openActive", "1");
+          location.hash = "#/workout";
+        }, "pg-play" + (isCurrent ? " is-now" : "")) : null);
+    };
+
+    const sorted = [...state.programs].sort((a, b) => a.name.localeCompare(b.name));
+    const live = sorted.filter(p => !p.archived), archived = sorted.filter(p => p.archived);
+    if (live.length) view.append(h("div", { class: "pg-list" }, live.map(row)));
+    else view.append(h("p", { class: "pg-empty" }, t("programs.emptyHint")));
+
+    view.append(h("div", { class: "pg-list" },
+      h("button", { class: "pg-row pg-tap pg-one prog-new", type: "button", onclick: () => openProgramEditor(null) },
+        icon("plus", 19), h("span", { class: "pg-main" }, t("programs.newTitle"))),
+      archived.length ? h("button", {
+        class: "pg-row pg-tap pg-one prog-archive", type: "button", "aria-expanded": String(archiveOpen),
+        onclick: () => { archiveOpen = !archiveOpen; paint(); }
+      },
+        icon("archive", 19), h("span", { class: "pg-main" }, t("programs.archiveRow")),
+        h("span", { class: "pg-count" }, String(archived.length)),
+        h("span", { class: "pg-chev" }, icon("down", 16))) : null,
+      archiveOpen ? archived.map(row) : null));
   };
-  showArchived.addEventListener("input", paint);
-  root.append(h("label", { class: "switch-row" }, showArchived, h("span", {}, t("common.showArchived"))), list,
-    h("div", { class: "bottom-actions" }, h("button", { class: "btn primary block", type: "button", onclick: () => openProgramEditor(null) }, t("programs.newBtn"))));
+  root.append(view);
   paint();
-  return { update: paint };
+  return { update: paint, action: iconBtn("plus", t("programs.newTitle"), () => openProgramEditor(null)) };
 }

@@ -103,6 +103,7 @@ export function openAuthScreen(onSuccess) {
   function chooseProgram(value) {
     if (progMode === value) return; // иначе касание поля внутри карточки перерисовывало бы его и сбивало ввод
     progMode = value;
+    wizardError = "";
     haptic("light");
     render();
   }
@@ -154,7 +155,7 @@ export function openAuthScreen(onSuccess) {
       const errEl = h("div", { class: "auth-err-slot", "aria-live": "polite" });
       if (resetError) errEl.append(icon("x", 14), resetError);
 
-      const okEl = h("div", { class: "auth-helper-text", style: "color: #10b981;", hidden: !resetInfo }, resetInfo);
+      const okEl = h("div", { class: "auth-helper-text auth-ok", hidden: !resetInfo }, resetInfo);
 
       const sendBtn = h("button", {
         class: "auth-submit-btn",

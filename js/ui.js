@@ -161,6 +161,8 @@ const ICONS = {
   week: "M4 20h16M7 20v-6M12 20V6M17 20v-9",
   camera: "M4 8h3.5L9 5h6l1.5 3H20a1 1 0 011 1v10a1 1 0 01-1 1H4a1 1 0 01-1-1V9a1 1 0 011-1zM12 17a3.5 3.5 0 100-7 3.5 3.5 0 000 7z",
   image: "M5 4h14a1 1 0 011 1v14a1 1 0 01-1 1H5a1 1 0 01-1-1V5a1 1 0 011-1zM4 16l4.5-4.5 4 4L15 13l5 5M15.5 8.5h.01",
+  keyboard: "M4 6h16a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8",
+  filter: "M4 7h16M7 12h10M10 17h4",
   scale: "M7 4h10a3 3 0 013 3v10a3 3 0 01-3 3H7a3 3 0 01-3-3V7a3 3 0 013-3zM7.5 11a4.5 4.5 0 019 0zM12 11l1.5-2"
 };
 export function icon(name, size = 22) {
@@ -299,20 +301,22 @@ if (window.history.state?.overlayDepth) window.history.replaceState(null, "");
 /* ---------- Модальные листы ---------- */
 const openSheets = [];
 /**
- * Нижний лист. content — Node. opts: {title, full, onClose, beforeClose, actions}
- * Возвращает { close, requestClose, el, body }.
+ * Нижний лист. content — Node. opts: {title, sub, full, cls, onClose, beforeClose, actions}
+ * sub — подпись под заголовком; cls "page-sheet" — вложенный экран раздела с круглыми кнопками в шапке.
+ * Возвращает { close, requestClose, el, body, titleEl }.
  */
-export function sheet(content, { title = "", full = false, onClose, beforeClose, actions, backBtn = false, bodyClass = "" } = {}) {
+export function sheet(content, { title = "", full = false, onClose, beforeClose, actions, backBtn = false, bodyClass = "", sub = null, cls = "" } = {}) {
   const root = document.getElementById("sheets");
   const body = h("div", { class: "sheet-body" + (bodyClass ? " " + bodyClass : "") }, content);
   const closeAction = () => api.requestClose();
+  const titleEl = h("span", {}, title);
   const closeBtn = backBtn ? null : iconBtn("x", t("common.close"), closeAction);
   const backBtnEl = backBtn ? iconBtn("arrowLeft", t("common.back") || "Назад", closeAction, "sheet-back-btn") : null;
   const head = h("header", { class: "sheet-head" + (backBtn ? " has-back" : "") },
     h("div", { class: "sheet-grab", "aria-hidden": "true" }),
     backBtnEl,
-    h("h2", {}, title), actions || null, closeBtn);
-  const box = h("section", { class: "sheet" + (full ? " full" : ""), role: "dialog", "aria-modal": "true", "aria-label": title }, head, body);
+    h("h2", {}, titleEl, sub ? h("small", {}, sub) : null), actions || null, closeBtn);
+  const box = h("section", { class: "sheet" + (full ? " full" : "") + (cls ? " " + cls : ""), role: "dialog", "aria-modal": "true", "aria-label": title }, head, body);
   const backdrop = h("div", {
     class: "sheet-backdrop",
     role: "button",
@@ -358,7 +362,7 @@ export function sheet(content, { title = "", full = false, onClose, beforeClose,
   const api = Object.assign(function closeSheet(result) {
     return api.close(result);
   }, {
-    el, body,
+    el, body, titleEl,
     async requestClose(result) {
       if (api.closed || api.checking) return false;
       if (beforeClose) {
@@ -395,15 +399,17 @@ window.addEventListener("keydown", e => {
   overlays[overlays.length - 1]?.sheet?.requestClose();
 }, true);
 
+/** Вопрос уходит в заголовок, пояснение — под него: «Удалить программу «Push»? | Тренировки в истории сохранятся.» */
 export function confirmDialog(message, { ok = t("common.yes"), cancel = t("common.cancel"), danger = false } = {}) {
+  const [, question, rest] = /^([^?]{1,110}\?)\s*([\s\S]*)$/.exec(message) || [null, t("common.confirmTitle"), message];
   return new Promise(resolve => {
     let res = false;
     const sh = sheet(h("div", { class: "stack" },
-      h("p", { class: "confirm-text" }, message),
-      h("div", { class: "row gap" },
+      rest ? h("p", { class: "confirm-note" }, rest) : null,
+      h("div", { class: "row gap confirm-actions" },
         h("button", { class: "btn", type: "button", onclick: () => sh.close() }, cancel),
         h("button", { class: "btn primary" + (danger ? " danger" : ""), type: "button", onclick: () => { haptic(danger ? "warning" : "medium"); res = true; sh.close(); } }, ok))),
-      { title: t("common.confirmTitle"), onClose: () => resolve(res) });
+      { title: question, onClose: () => resolve(res) });
   });
 }
 
@@ -451,6 +457,8 @@ export function fmtRest(sec) {
   const two = n => String(n).padStart(2, "0"), min = Math.floor(sec / 60);
   return min < 60 ? `${min}:${two(sec % 60)}` : `${Math.floor(min / 60)}:${two(min % 60)}:${two(sec % 60)}`;
 }
+/** Целое с разделителями тысяч: 10 750 */
+export const fmtGroup = v => Math.round(v || 0).toLocaleString(isEn() ? "en-US" : "ru-RU");
 export const fmtNum = v => (v === null || v === undefined || v === "" ? "" : (isEn() ? String(v).replace(",", ".") : String(v).replace(".", ",")));
 export function parseNum(str) {
   if (str === null || str === undefined) return null;
@@ -628,7 +636,13 @@ window.addEventListener("fitness-storage", e => {
   if (!e.detail) return;
   document.body.append(h("div", {
     id: "storage-warning", role: "alert",
-    style: "position:fixed;bottom:0;left:0;right:0;z-index:10000;background:#8b2020;color:white;padding:10px 16px;text-align:center;pointer-events:none"
-  }, isEn() ? "Local storage unavailable. Keep this tab open until sync completes."
-    : "Ошибка записи на устройстве. Не закрывайте вкладку до завершения синхронизации."));
+    // Над нижней навигацией; стили здесь, потому что сообщение есть и в компьютерной версии.
+    // Нажатия проходят насквозь, кроме крестика: под сообщением бывает кнопка «Сохранить».
+    style: "position:fixed;bottom:calc(var(--nav-h, 0px) + var(--safe-b, 0px) + 8px);left:12px;right:12px;max-width:560px;margin:0 auto;z-index:10000;display:flex;align-items:center;gap:8px;background:var(--accent, #8b2020);color:white;padding:6px 6px 6px 16px;border-radius:14px;font-size:14px;line-height:1.35;pointer-events:none"
+  }, h("span", { style: "flex:1" }, isEn() ? "Local storage unavailable. Keep this tab open until sync completes."
+    : "Ошибка записи на устройстве. Не закрывайте вкладку до завершения синхронизации."),
+  h("button", {
+    type: "button", "aria-label": isEn() ? "Dismiss message" : "Скрыть сообщение", onclick: e => e.currentTarget.parentElement.remove(),
+    style: "flex:none;display:grid;place-items:center;width:44px;height:44px;border:0;background:none;color:inherit;cursor:pointer;pointer-events:auto"
+  }, icon("x", 18))));
 });
