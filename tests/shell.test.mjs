@@ -406,6 +406,56 @@ test("icon: weight waits for the records, then takes one number", async t => {
   assert.deepEqual(await saved(), [78.4], "one record a day");
 });
 
+/* ---------- Live workout and navigation ---------- */
+for (const [theme, width] of [["light", 320], ["dark", 390]]) {
+  test(`workout in ${theme}: all tabs remain pages, edited exercise survives navigation`, async t => {
+    const page = await (await app(t))();
+    await page.setViewportSize({ width, height: 844 });
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    await page.locator(".training-heading button").click();
+    await page.locator(".training-map svg").first().waitFor();
+    await page.locator(".training-heading button").click();
+    assert.equal(await page.locator(".training-line").count(), 2);
+    await page.locator(".home-orb-btn").click();
+    await page.locator(".training-item .training-line").first().click();
+    const title = page.locator(".live-title");
+    assert.equal(await title.textContent(), "Упражнение 1");
+    const rows = page.locator(".live-entry .set");
+    assert.equal(await rows.count(), 3);
+    await rows.nth(1).locator("input").first().fill("102,5");
+    assert.equal(await rows.nth(1).locator(".step:visible").count(), 4);
+    assert.equal(await page.locator(".live-entry .step:visible").count(), 4);
+    assert.ok(await rows.nth(1).locator("input").first().evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.locator(".live-tools button").last().click();
+    await page.locator(".entry-note").fill("Техника");
+    for (const route of ["programs", "exercises", "progress", "history", "workout"]) {
+      await page.locator(`#nav a[data-route="${route}"]`).click();
+      await page.locator(`#nav a.active[data-route="${route}"]`).waitFor();
+      assert.equal(new URL(page.url()).hash, "#/" + route);
+      assert.equal(await sheets(page).count(), 0);
+      assert.equal(await page.locator(".live-heading").count(), Number(route === "workout"));
+    }
+    assert.equal(await title.textContent(), "Упражнение 1");
+    assert.equal(await page.locator(".entry-note").inputValue(), "Техника");
+    assert.equal((await rows.nth(1).locator("input").first().inputValue()).replace(",", "."), "102.5");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  });
+}
+
+test("workout: automatically advance, restore a skipped exercise and add sets", async t => {
+  const page = await workout(t);
+  for (let i = 0; i < 3; i++) await page.locator(".is-current .done-btn").click();
+  await page.locator(".live-title", { hasText: "Упражнение 1" }).waitFor();
+  await page.locator(".live-more").click();
+  await page.getByRole("button", { name: "Пропустить упражнение" }).click();
+  await page.locator(".training-line", { hasText: "Вернуть" }).click();
+  assert.equal(await page.locator(".live-title").textContent(), "Упражнение 1");
+  await page.locator(".add-set-btn").click();
+  assert.equal(await page.locator(".set").count(), 4);
+  await page.locator(".add-warmup-btn").click();
+  assert.ok(await page.locator(".set.is-current.warm").count());
+});
+
 /* ---------- Keyboard during a workout ---------- */
 async function workout(t) {
   const page = await (await app(t))();

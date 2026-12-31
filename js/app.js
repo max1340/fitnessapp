@@ -416,16 +416,15 @@ async function boot() {
       if (activeWork) {
         if (e.key.toLowerCase() === "j") {
           e.preventDefault();
-          const undone = main.querySelectorAll(".set:not(.done)");
-          if (undone.length > 0) undone[0].scrollIntoView({ behavior: "smooth", block: "center" });
+          current.jumpToSet?.(false);
         } else if (e.key.toLowerCase() === "k") {
           e.preventDefault();
-          const doneSets = main.querySelectorAll(".set.done");
-          if (doneSets.length > 0) doneSets[doneSets.length - 1].scrollIntoView({ behavior: "smooth", block: "center" });
+          current.jumpToSet?.(true);
         } else if (e.key === "Enter") {
           e.preventDefault();
-          const nextBtn = main.querySelector(".set:not(.done) .done-btn");
-          if (nextBtn) nextBtn.click();
+          if (!main.querySelector(".set:not(.done)")) current.jumpToSet?.(false);
+          const nextBtn = main.querySelector(".set.is-current:not(.done) .done-btn") || main.querySelector(".set:not(.done) .done-btn");
+          nextBtn?.click();
         } else if (e.key.toLowerCase() === "r") {
           e.preventDefault();
           startRest(state.settings.restSec || 90);

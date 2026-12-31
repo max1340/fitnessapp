@@ -1,5 +1,5 @@
 // Карточка упражнения с сетами. Используется и в активной тренировке, и в редактировании истории.
-import { h, icon, iconBtn, fmtNum, parseNum, toast, haptic, showUndoSnackbar } from "../ui.js";
+import { h, icon, iconBtn, fmtNum, fmtRest, parseNum, toast, haptic, sheet, showUndoSnackbar } from "../ui.js";
 import { state, getExercise, stepFor, unitLabel, fmtWeight, warmupSymbol } from "../store.js";
 import { effectiveWeightKg, toKg, epley, MAX_E1RM_REPS } from "../metrics.js";
 import { openExerciseHistory } from "./exercises.js";
@@ -65,6 +65,15 @@ export function entryCard(entry, ctx) {
   const repsInputs = new Map();
   const autoReps = new WeakMap();
   const refreshRows = new Map();
+  let currentSet, updatePrevious;
+  const tr = (ru, en) => isEn() ? en : ru;
+  function selectSet(set) {
+    if (!ctx.live) return;
+    currentSet = set;
+    updatePrevious?.(set);
+    const rows = setsBox.querySelectorAll(".set");
+    entry.sets.forEach((s, i) => rows[i]?.classList.toggle("is-current", s === set));
+  }
 
   // Новый вес автоматически переносится на следующие невыполненные сеты, которые его ещё не меняли
   function propagateWeight(fromIdx, oldVal) {
@@ -121,6 +130,7 @@ export function entryCard(entry, ctx) {
     inp.addEventListener("input", () => { clearTimeout(selectTimer); update(clean(parseNum(inp.value)), false); });
     inp.addEventListener("change", () => { inp.value = fmtNum(set[key]); }); // показываем то, что сохранено
     inp.addEventListener("focus", () => {
+      selectSet(set);
       inp.select();
       clearTimeout(selectTimer);
       selectTimer = setTimeout(() => inp.select(), 0);
@@ -267,9 +277,12 @@ export function entryCard(entry, ctx) {
     refreshRows.clear(); weightInputs.clear(); repsInputs.clear();
     let n = 0;
     const wSym = warmupSymbol();
+    if (ctx.live && !entry.sets.includes(currentSet)) currentSet = entry.sets.find(s => !s.done) || entry.sets.at(-1);
+    updatePrevious?.(currentSet);
     entry.sets.forEach((set, i) => {
       if (!set.isWarmup) n++;
       const toggleWarm = () => {
+        selectSet(set);
         set.isWarmup = !set.isWarmup;
         localStorage.setItem(COACH_WARMUP_KEY, "1");
         showWarmupCoach = false;
@@ -294,11 +307,11 @@ export function entryCard(entry, ctx) {
         doneBtn);
 
       // Кнопка-чип подсказки
-      const hintDiffers = set.hint && !set.done && (
+      const hintDiffers = () => set.hint && !set.done && (
         (set.hintWeight != null && set.weight !== set.hintWeight) ||
         (set.hintReps != null && set.reps !== set.hintReps)
       );
-      const hintEl = hintDiffers
+      const hintEl = set.hint
         ? h("button", {
             class: "hint-chip", type: "button", title: t("entry.applyHintTitle"),
             onclick: () => {
@@ -318,11 +331,14 @@ export function entryCard(entry, ctx) {
       const refresh = () => {
         const plates = isBarbell && calcPlates(set.weight, unit);
         plateEl.hidden = !plates;
-        plateEl.textContent = plateEl.title = plates ? t("entry.plateSide", { plates }) : "";
+        plateEl.textContent = plateEl.title = !plates ? "" : ctx.live
+          ? plates.split("+").join(" + ") + " " + unitLabel(unit) + tr(" на сторону", " per side")
+          : t("entry.plateSide", { plates });
         const pr = checkSetPR(set, unit, ctx.prBaseline, entry, ctx.bodyweightKg);
         prSlot.replaceChildren(pr ? h("span", { class: "pr-badge", title: t("entry.prTitle") }, "PR") : "");
-        if (hintEl) hintEl.hidden = set.done;
-        rowB.hidden = !(pr || plates || (hintEl && !set.done));
+        if (hintEl) hintEl.hidden = !hintDiffers();
+        rowB.hidden = !(pr || plates || hintDiffers());
+        rowB.classList.toggle("has-pr", !!pr);
       };
       refreshRows.set(set, refresh);
       refresh();
@@ -351,6 +367,12 @@ export function entryCard(entry, ctx) {
       };
 
       const row = h("div", { class: "set" + (set.done ? " done" : "") + (set.isWarmup ? " warm" : "") }, rowA, rowB);
+      if (ctx.live) {
+        row.classList.toggle("is-current", set === currentSet);
+        row.addEventListener("click", ev => {
+          if (!ev.target.closest("button")) selectSet(set);
+        });
+      }
       const bgIcon = h("span", { class: "set-swipe-icon" }, icon("trash", 18));
       const bg = h("div", { class: "set-swipe-bg", "aria-hidden": "true" }, bgIcon);
       const wrap = h("div", { class: "set-swipe-wrap" }, bg, row);
@@ -368,6 +390,7 @@ export function entryCard(entry, ctx) {
     clearTimeout(collapseTimer);
     set.done = !set.done;
     set.completedAt = set.done ? Date.now() : null;
+    selectSet(set.done ? entry.sets.find(s => !s.done) || set : set);
     row.classList.toggle("done", set.done);
     btn.setAttribute("aria-pressed", String(set.done));
     const pr = checkSetPR(set, unit, ctx.prBaseline, entry, ctx.bodyweightKg);
@@ -492,6 +515,7 @@ export function entryCard(entry, ctx) {
       }).filter((s, i, list) => s.weight < workWeight && (!i || s.weight !== list[i-1].weight));
       if (!newWarmups.length) return;
       entry.sets.unshift(...newWarmups);
+      if (ctx.live) currentSet = newWarmups[0];
       ctx.onChange();
       paintSets();
       updateEntryStatus();
@@ -499,6 +523,98 @@ export function entryCard(entry, ctx) {
       haptic("success");
     }
   }, t("entry.addWarmupBtn"));
+
+  function addSet() {
+    const prev = entry.sets.at(-1);
+    const added = { reps: prev?.reps ?? null, weight: prev?.weight ?? null, done: false, isWarmup: false,
+      completedAt: null, hint: "", hintWeight: prev?.weight ?? null, hintReps: prev?.reps ?? null };
+    entry.sets.push(added);
+    if (ctx.live) currentSet = added;
+    setCollapsed(false);
+    ctx.onChange(); paintSets(); updateEntryStatus();
+    if (ctx.live) setsBox.lastElementChild?.scrollIntoView({ block: "nearest" });
+  }
+
+  function removeLastSet() {
+    if (entry.sets.length <= 1) return;
+    entry.sets.pop();
+    ctx.onChange(); paintSets(); updateEntryStatus();
+    setCollapsed(!entry._expanded);
+  }
+
+  if (ctx.live) {
+    const history = () => openExerciseHistory(entry.exerciseId, entry.exerciseName, entry.unit);
+    const restBtn = h("button", { class: "live-rest", type: "button", title: t("entry.restHint"), onclick: chooseRest });
+    function syncRest() {
+      restBtn.replaceChildren(icon("clock", 14), fmtRest(entry.restSec ?? state.settings.restSec));
+    }
+    function chooseRest() {
+      const value = entry.restSec ?? state.settings.restSec;
+      const times = [...new Set([0, 30, 60, 90, 120, 150, 180, 240, 300, value])].sort((a, b) => a - b);
+      const sh = sheet(h("div", { class: "live-options" }, times.map(sec => h("button", {
+        type: "button", "aria-pressed": String(sec === value),
+        onclick: () => { entry.restSec = sec; ctx.onChange(); syncRest(); sh.close(); }
+      }, icon(sec === value ? "check" : "clock", 18), fmtRest(sec)))), { title: t("entry.restHint") });
+    }
+    syncRest();
+    function actions() {
+      const action = (ico, label, run, danger = false) => run && h("button", {
+        type: "button", class: danger ? "live-destructive" : "",
+        onclick: () => { sh.close(); run(); }
+      }, icon(ico, 18), label);
+      const sh = sheet(h("div", { class: "live-options" },
+        action("clock", tr("История упражнения", "Exercise history"), history),
+        action("swap", t("entry.swapHint"), ctx.onSwap),
+        action("skip", t("entry.skipHint"), ctx.onSkip),
+        ctx.index > 0 && action("up", tr("Переместить выше", "Move up"), () => ctx.onMove(-1)),
+        ctx.index < ctx.count - 1 && action("down", tr("Переместить ниже", "Move down"), () => ctx.onMove(1)),
+        currentSet && action("refresh", currentSet.isWarmup ? tr("Сделать рабочим", "Mark as working set") :
+          tr("Сделать разминочным", "Mark as warm-up"), () => setsBox.querySelector(".is-current .set-idx")?.click()),
+        entry.sets.length > 1 && action("minus", t("entry.removeSetTitle"), removeLastSet),
+        action("trash", t("entry.removeEx"), ctx.onRemove, true)
+      ), { title: entry.exerciseName });
+    }
+    const detail = [muscle, isBw && state.settings.bodyweightKg ? t("entry.bwSub", { bw: fmtWeight(state.settings.bodyweightKg) }) : "",
+      entry.targetReps ? t("entry.targetSub", { target: entry.targetReps }) : ""].filter(Boolean).join(" · ");
+    const previous = h("span", { class: "grow" });
+    function showPrevious(set) {
+      const hint = set?.hint ? localizeHintString(set.hint) : firstHint;
+      const match = hint.match(/^(прошл|last|старт|start):\s*(.*)$/i);
+      if (!match) {
+        previous.textContent = hint || tr("История упражнения", "Exercise history");
+        return;
+      }
+      const label = /^(старт|start)$/i.test(match[1]) ? tr("На старте", "Starting values") : tr("В прошлый раз", "Last time");
+      previous.replaceChildren(label + " ", h("strong", {}, match[2]));
+    }
+    showPrevious(currentSet);
+    updatePrevious = showPrevious;
+    noteWrap.hidden = !entry.note;
+    const noteToggle = h("button", { type: "button", "aria-expanded": String(!noteWrap.hidden), onclick: () => {
+      noteWrap.hidden = !noteWrap.hidden;
+      noteToggle.setAttribute("aria-expanded", String(!noteWrap.hidden));
+      if (!noteWrap.hidden) note.focus();
+    } }, icon("pencil", 16), tr("Заметка", "Note"));
+    return h("article", { class: "entry live-entry", dataset: { key: cardKey } },
+      h("div", { class: "live-entry-head" },
+        h("div", { class: "grow" },
+          h("button", { class: "live-title", type: "button", title: t("entry.historyTitle"), onclick: history }, entry.exerciseName),
+          h("div", { class: "live-details" }, detail ? h("span", {}, detail) : null, restBtn)),
+        iconBtn("more", tr("Действия с упражнением", "Exercise actions"), actions, "live-more")),
+      entry.programNote ? h("p", { class: "live-program-note" }, entry.programNote) : null,
+      h("button", { type: "button", class: "live-history", onclick: history }, icon("history", 16),
+        previous, icon("chevronRight", 14)),
+      progBanner,
+      h("div", { class: "set-cols" },
+        h("span", { title: t("entry.colNumTitle") }, tr("Сет", "Set")),
+        h("span", {}, t(isBw ? "entry.colWeightAdded" : "entry.colWeight", { u: unitLabel(unit) })),
+        h("span", {}, t("entry.colReps"))),
+      setsBox,
+      h("div", { class: "live-tools" },
+        h("button", { class: "add-set-btn", type: "button", onclick: addSet }, icon("plus", 16), tr("Сет", "Set")),
+        addWarmupBtn, noteToggle),
+      noteWrap);
+  }
 
   const bodyCollapse = h("div", { class: "entry-body-collapse" },
     h("div", { class: "entry-body-inner" },
@@ -511,19 +627,9 @@ export function entryCard(entry, ctx) {
       setsBox,
       h("div", { class: "entry-foot" },
         h("div", { class: "entry-foot-btns" },
-          h("button", { class: "btn small add-set-btn", type: "button", onclick: () => {
-            const prev = entry.sets[entry.sets.length - 1];
-            entry.sets.push({ reps: prev ? prev.reps : null, weight: prev ? prev.weight : null, done: false, isWarmup: false, completedAt: null, hint: "", hintWeight: prev ? prev.weight : null, hintReps: prev ? prev.reps : null });
-            setCollapsed(false);
-            ctx.onChange(); paintSets(); updateEntryStatus();
-          } }, t("entry.addSet")),
+          h("button", { class: "btn small add-set-btn", type: "button", onclick: addSet }, t("entry.addSet")),
           addWarmupBtn,
-          h("button", { class: "btn small add-set-btn", type: "button", title: t("entry.removeSetTitle"), onclick: () => {
-            if (entry.sets.length <= 1) return;
-            entry.sets.pop();
-            ctx.onChange(); paintSets(); updateEntryStatus();
-            setCollapsed(!entry._expanded);
-          } }, t("entry.removeSet"))
+          h("button", { class: "btn small add-set-btn", type: "button", title: t("entry.removeSetTitle"), onclick: removeLastSet }, t("entry.removeSet"))
         ),
         noteWrap)
     )
@@ -557,6 +663,7 @@ export function entryCard(entry, ctx) {
   );
 
   function setCollapsed(collapsed) {
+    if (ctx.live) return;
     const canCollapse = ctx.collapsible !== false && entry.sets.length > 0 && entry.sets.every(s => s.done);
     const isCol = canCollapse && !!collapsed;
     entry._expanded = !isCol;

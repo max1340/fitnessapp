@@ -2,7 +2,7 @@ import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtNum, fmtRest, icon, 
 import { state, getSession, getExercise, getProgram, saveProgram, saveSession, deleteSession, activeSession, doneSessions, lastValues, stepFor, uid, unitLabel, userUnit, fmtWeight, warmupSymbol } from "../store.js";
 import { elapsedSec, finishInfo, trackedSets, sessionStats, loadIndex, pickBaseline, compareWithPrevious, personalRecords, formatNum, fromKg, byStart } from "../metrics.js";
 import { entryCard, checkSetPR } from "./entryCard.js";
-import { pickExercise } from "./exercises.js";
+import { pickExercise, openExerciseHistory } from "./exercises.js";
 import { homeRecapCard } from "./recap.js";
 import { startRest, stopRest, pauseRest, resumeRest } from "../timer.js";
 import { renderBodyMap } from "../bodyMap.js";
@@ -421,15 +421,19 @@ function buildNextLabel(session, curEntry) {
       return t("workout.nextSet", { idx: s.isWarmup ? wSym : workIdx, detail: detail ? ` · ${detail}` : "" });
     }
   }
-  const idx = session.entries.indexOf(curEntry);
-  for (let j = idx + 1; j < session.entries.length; j++) {
-    const next = session.entries[j];
-    if (!next.skipped && next.sets.some(s => !s.done)) {
-      return t("workout.nextEx", { name: next.exerciseName });
-    }
-  }
-  return t("workout.allSetsDone");
+  const next = nextEntry(session, curEntry);
+  return next ? t("workout.nextEx", { name: next.exerciseName }) : t("workout.allSetsDone");
 }
+
+const tr = (ru, en) => isEn() ? en : ru;
+const pending = e => !e.skipped && e.sets.some(s => !s.done);
+function remainingEntries(entries, current) {
+  const pos = entries.indexOf(current);
+  return [...entries.slice(pos + 1), ...entries.slice(0, Math.max(0, pos))].filter(pending);
+}
+const nextEntry = (session, entry) => remainingEntries(session.entries, entry)[0];
+// При возврате из соседнего раздела продолжаем выбранное упражнение. В базу выбор не пишется.
+let recentExercise;
 
 /* ---------- Вид ---------- */
 export function mount(root) {
@@ -438,32 +442,35 @@ export function mount(root) {
   let clockTimer = null, entriesBox, clockEl, segBarEl, progTextEl, priorPrs = new Map();
   const view = h("div", { class: "stack" });
   root.append(view);
+  const shell = root.closest("#app");
+  const topbar = shell?.querySelector(".topbar");
+  let liveHeader, selected, allOpen, queue, pauseBtn, advanceTimer, launchTimer;
+  function resetHeader() {
+    clearTimeout(advanceTimer);
+    clearTimeout(launchTimer);
+    liveHeader?.remove();
+    shell?.classList.remove("training-live", "training-home");
+    view.classList.remove("live-workout");
+  }
 
   const updateProgress = () => {
     if (!session || !segBarEl || !progTextEl) return;
     let total = 0, done = 0;
-    const allSets = [];
+    const bars = [];
     for (const e of session.entries || []) {
-      for (const s of trackedSets(e)) {
-        total++;
-        if (s.done) done++;
-        allSets.push(s);
-      }
+      const sets = trackedSets(e);
+      if (!sets.length) continue;
+      const completed = sets.filter(s => s.done).length;
+      total += sets.length;
+      done += completed;
+      bars.push(h("span", {}, h("i", { style: `width:${100 * completed / sets.length}%` })));
     }
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-    progTextEl.textContent = t("workout.progressSets", { done, total, pct });
-
-    segBarEl.replaceChildren();
-    let currentMarked = false;
-    allSets.forEach(s => {
-      const isDone = !!s.done;
-      let cls = "workout-seg-item" + (isDone ? " filled" : "");
-      if (!isDone && !currentMarked) {
-        cls += " current";
-        currentMarked = true;
-      }
-      segBarEl.append(h("span", { class: cls }));
-    });
+    progTextEl.textContent = tr(`${done} из ${total} сетов`, `${done} of ${total} sets`);
+    segBarEl.title = t("workout.progressSets", { done, total, pct });
+    segBarEl.setAttribute("aria-label", segBarEl.title);
+    segBarEl.setAttribute("aria-valuenow", String(pct));
+    segBarEl.replaceChildren(...bars);
   };
 
   const workoutOwner = state.user?.uid;
@@ -533,6 +540,8 @@ export function mount(root) {
 
   function home() {
     mode = "home"; session = null; releaseLock(); clearInterval(clockTimer);
+    resetHeader();
+    shell?.classList.add("training-home");
     clear(view);
     const act = activeSession();
     const programs = programList();
@@ -586,11 +595,15 @@ export function mount(root) {
     );
 
     // 4. Нижняя карточка превью мышц и упражнений (объявляем заранее для плавной анимации перехода)
-    const previewTitleEl = h("h3", { class: "group", style: "margin:0" });
-    const previewCountEl = h("small", { class: "muted" });
+    let showMap = false, showAll = false;
+    const previewTitleEl = h("h3");
+    const switchPreview = h("button", {
+      type: "button", class: "training-link",
+      onclick: () => { showMap = !showMap; updateHomeContent(); }
+    });
     const previewBody = h("div", { class: "home-preview-body" });
-    const previewBox = h("section", { class: "panel home-preview" },
-      h("div", { class: "panel-head" }, previewTitleEl, previewCountEl),
+    const previewBox = h("section", { class: "training-plan" },
+      h("div", { class: "training-heading" }, previewTitleEl, switchPreview),
       previewBody);
 
     // 3. Центральная круглая кнопка-шайба с гало-эффектом
@@ -623,7 +636,7 @@ export function mount(root) {
       if (orbBtnEl) orbBtnEl.classList.add("is-launching");
       if (heroBox) heroBox.classList.add("is-launching");
       if (previewBox) previewBox.classList.add("is-launching");
-      setTimeout(() => {
+      launchTimer = setTimeout(() => {
         isLaunching = false;
         fn();
       }, 340);
@@ -684,13 +697,13 @@ export function mount(root) {
 
       if (prog) {
         selTitleEl.textContent = prog.name;
-        const baseMeta = t("workout.progMeta", { exCount: prog.items.length, setsCount: totalSets });
-        const lastRel = last ? fmtRelativeDate(last.startedAt) : "";
-        selSubEl.textContent = baseMeta + (last ? t("workout.progMetaLast", { date: lastRel }) : t("workout.progMetaNever"));
-        if (last) selSubEl.title = fmtDate(last.startedAt, true);
+        selSubEl.textContent = last ? tr("Последняя · ", "Last · ") + fmtRelativeDate(last.startedAt)
+          : tr("Первая тренировка по программе", "First workout in this program");
+        selSubEl.title = last ? fmtDate(last.startedAt, true) : "";
       } else {
         selTitleEl.textContent = t("workout.freeWorkout");
         selSubEl.textContent = t("workout.freeMetaSub");
+        selSubEl.title = "";
       }
 
       if (!act) {
@@ -720,27 +733,37 @@ export function mount(root) {
           const rec = byMuscle.get(mg);
           rec.sets += setsCnt;
           rec.exercises.push(ex.name);
-          exChips.push(h("div", { class: "home-ex-chip", style: `--i:${idx}`, title: ex.name },
-            h("span", { class: "home-ex-num" }, String(idx + 1)),
-            h("span", { class: "grow home-ex-name", title: ex.name }, ex.name),
-            h("small", { class: "muted home-ex-sets" }, `${setsCnt}×${it.targetReps || "8-10"}`)));
+          exChips.push(h("button", { type: "button", class: "training-line",
+            onclick: () => openExerciseHistory(ex.id, ex.name, ex.unit) },
+            h("span", { class: "training-number" }, idx + 1),
+            h("span", { class: "training-name" }, ex.name, h("small", {}, mg)),
+            h("span", { class: "training-count" }, `${setsCnt} × ${it.targetReps || "8–10"}`),
+            icon("chevronRight", 15)));
         });
       }
 
-      previewTitleEl.textContent = prog ? t("workout.previewTitleProg") : t("workout.previewTitleFree");
-      previewCountEl.textContent = prog ? t("workout.previewMuscleCount", { n: byMuscle.size }) : "";
-
-      previewBody.append(
-        renderBodyMap([...byMuscle.values()], { compact: true }),
-        prog && exChips.length
-          ? h("div", { class: "home-ex-list" }, ...exChips)
-          : h("p", { class: "muted small home-free-note" }, t("workout.freePreviewNote"))
-      );
+      const plan = tr("План тренировки", "Workout plan");
+      previewTitleEl.textContent = showMap ? tr("Группы мышц", "Muscle groups") : plan;
+      switchPreview.replaceChildren(showMap ? (exChips.length ? t("nav.exercises") : t("common.back")) : t("workout.previewTitleFree"), icon("chevronRight", 14));
+      if (showMap) {
+        previewBody.append(h("div", { class: "training-map" },
+          byMuscle.size ? h("small", { class: "muted" }, t("workout.previewMuscleCount", { n: byMuscle.size })) : null,
+          renderBodyMap([...byMuscle.values()], { compact: true })));
+      } else if (!exChips.length) {
+        previewBody.append(h("p", { class: "muted small home-free-note" }, t("workout.freePreviewNote")));
+      } else {
+        previewBody.append(h("div", { class: "training-list" }, ...(showAll ? exChips : exChips.slice(0, 4))));
+        if (exChips.length > 4) previewBody.append(h("button", {
+          class: "training-link", type: "button", "aria-expanded": String(showAll),
+          onclick: () => { showAll = !showAll; updateHomeContent(); }
+        }, showAll ? t("entry.collapse") : tr("Все упражнения", "All exercises") + ` (${exChips.length})`, icon(showAll ? "up" : "down", 16)));
+      }
     }
 
     const selectProg = id => {
       if (id === selectedId) return;
       selectedId = id;
+      showMap = showAll = false;
       localStorage.setItem(LS_HOME_PROG, id);
       updateHomeContent(true);
     };
@@ -782,25 +805,21 @@ export function mount(root) {
     if (recap) view.append(recap);
 
     view.classList.add("home-stack");
-    view.append(
-      h("section", { class: "panel home-selector-card" },
-        h("div", { class: "row gap", style: "justify-content:space-between" },
-          h("span", { class: "stg-sec-title", style: "padding:0" }, t("workout.selectWorkout")),
-          h("span", { class: "ex-group-badge" }, t("workout.programsCountBadge", { n: programs.length }))),
-        ddWrap),
-      heroBox,
-      previewBox
-    );
+    ddWrap.setAttribute("aria-label", t("workout.selectWorkout"));
+    view.append(ddWrap, heroBox, previewBox);
   }
 
 
   function open(s) {
+    resetHeader();
+    shell?.classList.add("training-live");
     mode = "active"; session = s;
     if (!session.pausedAt) acquireLock();
     session.entries.forEach(e => (e._key = e._key || uid()));
     priorPrs = personalRecords(doneSessions().filter(x => x.id !== session.id && x.startedAt < session.startedAt));
     clear(view);
     view.classList.remove("enter", "home-stack");
+    view.classList.add("live-workout");
     view.classList.remove("workout-active-enter");
     void view.offsetWidth;
     view.classList.add("workout-active-enter");
@@ -811,19 +830,20 @@ export function mount(root) {
     segBarEl = h("div", { class: "workout-segmented-bar", role: "progressbar" });
     const tick = () => (clockEl.textContent = fmtRest(elapsedSec(session)));
     tick(); clockTimer = setInterval(tick, 1000);
-    entriesBox = h("div", { class: "stack" });
-    enableDragSort(entriesBox, keys => {
-      session.entries = keys.map(k => session.entries.find(e => e._key === k)).filter(Boolean);
-      reindex(); persistNow(); paintEntries();
-    });
-
-    const pauseBtn = h("button", { class: "btn small pause-btn", type: "button", onclick: togglePause });
+    entriesBox = h("div", { class: "live-editor" });
+    queue = h("section", { class: "training-plan" });
+    allOpen = false;
+    selected = recentExercise?.id === session.id
+      ? session.entries.find(e => e._key === recentExercise.key && !e.skipped) : null;
+    pauseBtn = h("button", { class: "btn icon pause-btn", type: "button", onclick: togglePause });
     function syncPauseUI() {
-      const isP = !!session.pausedAt;
-      pausedBadge.hidden = !isP;
-      clockEl.classList.toggle("is-paused", isP);
-      pauseBtn.classList.toggle("is-paused", isP);
-      pauseBtn.replaceChildren(icon(isP ? "play" : "pause", 14), isP ? t("workout.resumeBtn") : t("workout.pauseBtn"));
+      const paused = !!session.pausedAt;
+      pausedBadge.hidden = !paused;
+      clockEl.classList.toggle("is-paused", paused);
+      pauseBtn.classList.toggle("is-paused", paused);
+      pauseBtn.title = t(paused ? "workout.resumeBtn" : "workout.pauseBtn");
+      pauseBtn.setAttribute("aria-label", pauseBtn.title);
+      pauseBtn.replaceChildren(icon(paused ? "play" : "pause", 17));
     }
     function togglePause() {
       haptic("medium");
@@ -841,81 +861,139 @@ export function mount(root) {
     }
     syncPauseUI();
 
-    view.append(
-      h("div", { class: "active-top" },
-        h("div", { class: "active-row1" },
-          h("h2", { class: "section grow" }, session.programName),
-          h("button", { class: "btn small text-btn cancel-workout-btn", type: "button", title: t("workout.deleteWorkoutTitle"), onclick: cancel }, t("common.cancel"))),
-        h("div", { class: "active-row2" },
-          h("div", { class: "active-meta" }, clockEl, pausedBadge, h("span", { class: "muted" }, "·"), progTextEl),
-          h("div", { class: "row gap" },
-            pauseBtn,
-            h("button", { class: "btn small danger-ghost finish-btn-top", type: "button", onclick: requestFinish }, t("workout.finishShort")))),
-        segBarEl),
-      entriesBox,
-      h("button", { class: "btn block", type: "button", onclick: () => pickExercise(ex => {
-        session.entries.push({ ...buildEntry(ex, session.programId, session.entries.length), extra: true }); persistNow(); paintEntries();
+    liveHeader = h("div", { class: "live-heading" },
+      h("div", { class: "grow" },
+        h("h2", { title: session.programName }, session.programName),
+        h("div", { class: "live-meta" }, clockEl, pausedBadge, "·", progTextEl)),
+      pauseBtn,
+      h("button", { class: "btn small finish-btn-top", type: "button", onclick: requestFinish }, t("workout.finishShort")));
+    // Оставляем системные кнопки шапки, синхронизацию и навигацию приложения на месте.
+    (topbar || view).prepend(liveHeader);
+    view.append(segBarEl, entriesBox, queue,
+      h("button", { class: "btn block live-add", type: "button", onclick: () => pickExercise(ex => {
+        const extra = { ...buildEntry(ex, session.programId, session.entries.length), extra: true };
+        session.entries.push(extra);
+        if (!selected || !pending(selected)) selected = extra;
+        persistNow(); paintEntries();
       }, { multi: true }) }, t("workout.addExerciseBtn")),
-      h("button", { class: "btn danger-ghost block finish-btn-bottom", type: "button", onclick: requestFinish }, t("workout.finishFull")));
+      h("button", { class: "btn block finish-btn-bottom", type: "button", onclick: requestFinish }, t("workout.finishFull")),
+      h("button", { class: "training-link live-cancel", type: "button", onclick: cancel }, t("workout.deleteWorkoutTitle")));
     paintEntries();
-    updateProgress();
   }
 
-  const reindex = () => session.entries.forEach((e, i) => (e.order = i));
+  function choose(entry) {
+    selected = entry;
+    allOpen = false;
+    paintEntries();
+    window.scrollTo(0, 0);
+  }
+
+  function reordered(entries) {
+    session.entries = entries;
+    entries.forEach((e, i) => { e.order = i; });
+    persistNow();
+    paintEntries();
+  }
+
+  function paintQueue() {
+    const entries = session.entries;
+    const remaining = remainingEntries(entries, selected);
+    const showAll = allOpen || !remaining.length;
+    queue.classList.toggle("show-all", showAll);
+    queue.hidden = entries.length < 2 && !entries.some(e => e.skipped);
+    const list = h("div", { class: "training-list" });
+    const heading = h("div", { class: "training-heading" },
+      h("h3", {}, showAll ? t("nav.exercises") : tr("Дальше", "Up next")),
+      remaining.length ? h("button", {
+        class: "training-link", type: "button", "aria-expanded": String(showAll),
+        onclick: () => { allOpen = !allOpen; paintQueue(); }
+      }, showAll ? t("entry.collapse") : tr("Все", "All") + ` (${entries.length})`, icon(showAll ? "up" : "down", 16)) : null);
+    for (const e of showAll ? entries : remaining.slice(0, 2)) {
+      const done = e.sets.filter(s => s.done).length;
+      const complete = done === e.sets.length && !e.skipped;
+      const item = h("div", { class: "training-item", dataset: { key: e._key } },
+        showAll && entries.length > 1 ? h("button", { class: "btn icon drag-handle", type: "button",
+          "aria-label": t("entry.dragExAria"), title: t("entry.dragExTitle") }, icon("drag", 18)) : null,
+        h("button", {
+          type: "button", class: "training-line", "aria-current": e === selected ? "true" : null,
+          onclick: () => {
+            if (e.skipped) { e.skipped = false; persistNow(); }
+            choose(e);
+          }
+        }, h("span", { class: "training-number" }, complete ? icon("check", 16) : entries.indexOf(e) + 1),
+        h("span", { class: "training-name" }, e.exerciseName,
+          h("small", {}, e.skipped ? t("entry.skipped") : getExercise(e.exerciseId)?.muscleGroup || "",
+            e.note ? icon("pencil", 12) : null)),
+        h("span", { class: "training-count" }, e.skipped ? t("entry.restore") : `${done} / ${e.sets.length}`),
+        icon("chevronRight", 15)));
+      list.append(item);
+    }
+    if (showAll) enableDragSort(list, keys => {
+      if (!list.isConnected || keys.length !== entries.length) return;
+      reordered(keys.map(key => entries.find(e => e._key === key)));
+    });
+    queue.replaceChildren(heading, list);
+  }
 
   function paintEntries() {
-    clear(entriesBox);
-    session.entries.forEach((entry, i) => {
-      entry._key = entry._key || uid();
-      entriesBox.append(entryCard(entry, {
-        index: i, count: session.entries.length, key: entry._key, reorder: session.entries.length > 1,
-        bodyweightKg: session.bodyweightKg,
-        prBaseline: priorPrs.get(entry.exerciseId) || null,
-        onChange: () => { persist(); updateProgress(); },
-        rerender: () => { paintEntries(); updateProgress(); },
-        onSetDone: (e, set, pr) => {
-          if (session.pausedAt) {
-            session.pausedTotalMs = (Number(session.pausedTotalMs) || 0) + Math.max(0, Date.now() - session.pausedAt);
-            session.pausedAt = null;
-            acquireLock();
-            const pBadge = view.querySelector(".paused-badge");
-            if (pBadge) pBadge.hidden = true;
-            const pBtn = view.querySelector(".pause-btn");
-            if (pBtn) {
-              pBtn.classList.remove("is-paused");
-              pBtn.replaceChildren(icon("pause", 14), t("workout.pauseBtn"));
-            }
-            if (clockEl) clockEl.classList.remove("is-paused");
-          }
-          updateProgress();
-          if (pr) toast(t("workout.newPrToast", { name: e.exerciseName }));
-          if (!set.isWarmup && state.settings.autoStartRest !== false) startRest(e.restSec ?? state.settings.restSec, buildNextLabel(session, e));
-          setTimeout(() => {
-            const nextPending = entriesBox.querySelector(".set:not(.done)");
-            if (nextPending) {
-              nextPending.classList.add("set-next-highlight");
-              nextPending.scrollIntoView({ behavior: "smooth", block: "nearest" });
-              setTimeout(() => nextPending.classList.remove("set-next-highlight"), 1200);
-            }
-          }, 100);
-        },
-        onMove: d => { const j = i + d; if (j < 0 || j >= session.entries.length) return; [session.entries[i], session.entries[j]] = [session.entries[j], session.entries[i]]; reindex(); persistNow(); paintEntries(); },
-        onSwap: () => pickExercise(ex => {
-          const workCount = Math.max(1, (entry.sets || []).filter(s => !s.isWarmup).length);
-          const replaced = buildEntry(ex, session.programId, i, { sets: workCount, targetReps: entry.targetReps });
-          session.entries[i] = replaced;
-          reindex(); persistNow(); paintEntries();
-          toast(t("workout.swappedToast", { name: ex.name }));
-        }, {
-          exclude: [entry.exerciseId],
-          inSessionIds: session.entries.map(x => x.exerciseId),
-          preferMuscle: getExercise(entry.exerciseId)?.muscleGroup || "",
-          title: t("workout.swapTitle")
-        }),
-        onSkip: () => { entry.skipped = true; persistNow(); paintEntries(); },
-        onRemove: entry.extra ? () => { session.entries.splice(i, 1); reindex(); persistNow(); paintEntries(); } : null
-      }));
-    });
+    clearTimeout(advanceTimer);
+    const entries = session.entries;
+    if (!entries.includes(selected) || selected.skipped) {
+      selected = entries.find(pending) || entries.find(e => !e.skipped);
+    }
+    const entry = selected;
+    entriesBox.replaceChildren();
+    entriesBox.hidden = !entry;
+    updateProgress();
+    paintQueue();
+    if (!entry) return;
+    recentExercise = { id: session.id, key: entry._key };
+    const i = entries.indexOf(entry);
+    entriesBox.append(entryCard(entry, {
+      live: true, index: i, count: entries.length, key: entry._key, collapsible: false,
+      bodyweightKg: session.bodyweightKg,
+      prBaseline: priorPrs.get(entry.exerciseId) || null,
+      onChange: () => {
+        clearTimeout(advanceTimer);
+        persist(); updateProgress();
+        if (queue.classList.contains("show-all")) paintQueue();
+      },
+      rerender: paintEntries,
+      onSetDone: (e, set, pr) => {
+        if (session.pausedAt) pauseBtn.click();
+        if (pr) toast(t("workout.newPrToast", { name: e.exerciseName }));
+        if (!set.isWarmup && state.settings.autoStartRest !== false) startRest(e.restSec ?? state.settings.restSec, buildNextLabel(session, e));
+        const next = nextEntry(session, e);
+        if (!pending(e) && next) {
+          advanceTimer = setTimeout(() => {
+            if (mode === "active" && selected === e && !pending(e) && !document.body.classList.contains("sheet-open")) choose(next);
+          }, 320);
+        } else {
+          entriesBox.querySelector(".set.is-current")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      },
+      onMove: d => {
+        const j = i + d;
+        if (j < 0 || j >= entries.length) return;
+        [entries[i], entries[j]] = [entries[j], entries[i]];
+        reordered(entries);
+      },
+      onSwap: () => pickExercise(ex => {
+        const workCount = Math.max(1, entry.sets.filter(s => !s.isWarmup).length);
+        selected = buildEntry(ex, session.programId, i, { sets: workCount, targetReps: entry.targetReps });
+        if (entry.extra) selected.extra = true;
+        entries[i] = selected;
+        persistNow(); paintEntries();
+        toast(t("workout.swappedToast", { name: ex.name }));
+      }, {
+        exclude: [entry.exerciseId],
+        inSessionIds: entries.map(x => x.exerciseId),
+        preferMuscle: getExercise(entry.exerciseId)?.muscleGroup || "",
+        title: t("workout.swapTitle")
+      }),
+      onSkip: () => { entry.skipped = true; persistNow(); paintEntries(); },
+      onRemove: entry.extra ? () => { entries.splice(i, 1); reordered(entries); } : null
+    }));
   }
 
   async function cancel() {
@@ -1013,8 +1091,18 @@ export function mount(root) {
 
   return {
     begin,
+    jumpToSet(done) {
+      if (!session) return;
+      const candidates = session.entries.filter(e => !e.skipped && e.sets.some(s => !!s.done === done));
+      const entry = done ? candidates.at(-1) : candidates[0];
+      if (!entry) return;
+      if (selected !== entry) choose(entry);
+      const rows = entriesBox.querySelectorAll(done ? ".set.done" : ".set:not(.done)");
+      rows[done ? rows.length - 1 : 0]?.scrollIntoView({ behavior: "smooth", block: "center" });
+    },
     update() { if (mode === "home") home(); }, // во время тренировки не перерисовываем (не сбиваем ввод)
     destroy(opts = {}) {
+      resetHeader();
       clearInterval(clockTimer); releaseLock();
       if (mode === "active") {
         persistNow();
