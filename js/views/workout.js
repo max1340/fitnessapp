@@ -7,6 +7,7 @@ import { homeRecapCard } from "./recap.js";
 import { startRest, stopRest, pauseRest, resumeRest } from "../timer.js";
 import { renderBodyMap } from "../bodyMap.js";
 import { renderShareCards } from "./workoutShare.js";
+import { canShareFiles, saveFile, shareFiles } from "../files.js";
 import { t, isEn } from "../i18n.js";
 import { isStandalone, promptPwaInstall, renderSlimInstallBanner } from "../pwa.js";
 
@@ -108,34 +109,23 @@ function hasProgramChanged(session, program) {
 }
 
 /* ---------- Отправка картинки: системный шаринг → буфер обмена → файл ---------- */
-const canvasBlob = canvas => new Promise(res => canvas.toBlob(res, "image/png"));
+const canvasBlob = (canvas, type) => new Promise((res, rej) =>
+  canvas.toBlob(blob => (blob ? res(blob) : rej(new Error("toBlob"))), type, 0.95));
+const imageFile = async (canvas, fileName) => new File([await canvasBlob(canvas, "image/jpeg")], fileName, { type: "image/jpeg" });
 
 export async function downloadImage(canvas, fileName) {
-  const blob = await canvasBlob(canvas);
-  if (!blob) return;
-  const url = URL.createObjectURL(blob);
-  const a = h("a", { href: url, download: fileName });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
-  haptic("success");
-  toast(t("workout.shareDownloaded"));
+  try {
+    await saveFile(await imageFile(canvas, fileName), t("workout.shareDownloaded"));
+  } catch { toast(t("files.failed")); }
 }
 
 export async function shareImage(canvas, fileName, title) {
-  const blob = await canvasBlob(canvas);
-  if (!blob) return;
-  const file = new File([blob], fileName, { type: "image/png" });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try {
-      await navigator.share({ files: [file], title });
-      haptic("success");
-      return;
-    } catch (e) {
-      if (e && e.name === "AbortError") return;
-    }
-  }
+  try {
+    if (await shareFiles([await imageFile(canvas, fileName)], title)) return;
+  } catch { toast(t("files.failed")); return; }
   if (navigator.clipboard && window.ClipboardItem) {
     try {
+      const blob = await canvasBlob(canvas, "image/png"); // JPEG браузеры в буфер не принимают
       await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
       haptic("success");
       toast(t("workout.shareCopied"));
@@ -200,24 +190,20 @@ export function openShareCard(session, meta) {
     const date = new Date(session.startedAt).toISOString().slice(0, 10);
     const stem = `workout-${date}-${cardRatio.replace(":", "x")}`;
     const multi = cards.length > 1;
-    const names = cards.map((_, i) => stem + (multi ? `-${i + 1}` : "") + ".png");
+    const names = cards.map((_, i) => stem + (multi ? `-${i + 1}` : "") + ".jpg");
     if (multi) {
       const note = isEn() ? `Cards: ${cards.length}. Scroll to see all parts.` : `Карточек: ${cards.length}. Все части показаны ниже.`;
       preview.append(h("small", { class: "share-note", role: "status" }, note));
-      if (navigator.share && navigator.canShare) {
+      if (canShareFiles()) {
         const send = h("button", {
           class: "btn primary", type: "button",
           onclick: async () => {
             send.disabled = true;
             try {
-              const blobs = await Promise.all(cards.map(canvasBlob));
-              if (blobs.some(b => !b)) throw new Error("PNG encoding failed");
-              const files = blobs.map((blob, i) => new File([blob], names[i], { type: "image/png" }));
-              if (!navigator.canShare({ files })) throw new Error("Multi-file sharing unavailable");
-              await navigator.share({ files, title });
-              haptic("success");
-            } catch (e) {
-              if (e.name !== "AbortError") toast(isEn() ? "Share each card separately." : "Отправьте каждую карточку отдельно.");
+              const files = await Promise.all(cards.map((canvas, i) => imageFile(canvas, names[i])));
+              if (!await shareFiles(files, title)) throw new Error("Multi-file sharing unavailable");
+            } catch {
+              toast(isEn() ? "Share each card separately." : "Отправьте каждую карточку отдельно.");
             } finally { send.disabled = false; }
           }
         }, icon("share", 18), isEn() ? "Share all" : "Поделиться всеми");

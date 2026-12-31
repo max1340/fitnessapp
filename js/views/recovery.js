@@ -2,6 +2,7 @@ import { h, sheet, toast, confirmDialog } from "../ui.js";
 import { state, changeHistory, importData, readBackup } from "../store.js";
 import { forgetCopies, loadCopies } from "../backups.js";
 import { isEn, t } from "../i18n.js";
+import { saveJson } from "../files.js";
 
 const tr = (ru, en) => isEn() ? en : ru;
 const unavailable = () => tr("Не удалось записать копию на устройство. Проверьте свободное место.", "Could not save a local backup. Check available storage.");
@@ -17,15 +18,6 @@ export async function editHistory(original, replacement = null) {
       tr("Не удалось изменить историю. Проверьте соединение.", "History update failed. Check your connection."));
   }
   return false;
-}
-
-function download(json) {
-  const url = URL.createObjectURL(new Blob([json], {type:"application/json"}));
-  const link = h("a", { href:url, download:"fitness-" + Date.now() + ".json" });
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export const recoveryTitle = () => tr("Копии и корзина", "Backups and trash");
@@ -85,7 +77,7 @@ export function openRecovery() {
           h("span", {}, title + " · " + new Date(trash ? data.sessions[0].startedAt : row.time).toLocaleString()),
           h("div", {class:"row gap"},
             h("button", {type:"button",class:"btn",onclick:()=>restore(row.json, trash ? row.key : null)}, tr("Восстановить","Restore")),
-            h("button", {type:"button",class:"btn",onclick:()=>valid() && download(row.json)}, tr("Скачать JSON","Download JSON")))));
+            h("button", {type:"button",class:"btn",onclick:()=>valid() && saveJson(row.json, "fitness-" + Date.now() + ".json")}, tr("Скачать JSON","Download JSON")))));
       }
     }
   }

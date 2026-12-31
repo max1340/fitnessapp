@@ -4,7 +4,7 @@ import { openSessionShare } from "./workout.js";
 // Токены, плотности, компоненты и раскладки 1:1 по референс-концепту
 import {
   state, saveProgram, deleteProgram, saveExercise, getExercise, getProgram,
-  exportData, downloadCsv, subscribe, getSession,
+  subscribe, getSession,
   activeSession, updateSettings, logBodyweight, deleteAccount, logoutProfile, uid,
   COMMON_LIBRARY_EXERCISES, unitLabel, userUnit, fmtWeight
 } from "../store.js";
@@ -15,6 +15,7 @@ import { sharedState } from "../shell.js";
 import { ensureExerciseInStore, PROGRAM_TEMPLATES } from "./programs.js";
 import { pickExercise, openExerciseForm } from "./exercises.js";
 import { applyTheme } from "./settings.js";
+import { saveCsv, saveJson } from "../files.js";
 import { foodStrings } from "../foodStrings.js";
 import * as food from "../foodServer.js";
 import { mapMuscleToZones, movement, LEG_ZONES } from "../bodyMap.js";
@@ -1232,10 +1233,7 @@ export function renderDesktopHistory() {
   const exportCsvBtn = h("button", {
     type: "button",
     class: "quiet",
-    onclick: () => {
-      downloadCsv(); // все завершённые тренировки, независимо от фильтра месяца
-      toast(tr("CSV файл экспортирован", "CSV exported"));
-    }
+    onclick: () => saveCsv(tr("CSV файл экспортирован", "CSV exported")) // все завершённые тренировки, независимо от фильтра месяца
   }, t("history.exportCsv") || "Экспорт CSV");
 
   const topbar = h("header", { class: "topbar" }, title, countSub, spacer, exportCsvBtn);
@@ -2200,16 +2198,7 @@ export function renderDesktopSettings() {
   const exportJsonBtn = h("button", {
     type: "button",
     class: "btnGhost",
-    onclick: () => {
-      const blob = new Blob([exportData()], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `fitness-backup-${new Date().toISOString().split("T")[0]}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast(isEn() ? "JSON backup downloaded" : "Резервная копия скачана");
-    }
+    onclick: () => saveJson()
   }, isEn() ? "Export JSON" : "Экспорт JSON");
 
   const rowData = h("div", { class: "row" },

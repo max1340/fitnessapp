@@ -135,13 +135,13 @@ async function checkWorkoutSharing(page) {
   const sent = await page.evaluate(() => window.sent);
   assert.equal(sent.length, count);
   assert.equal(new Set(sent.map(([name]) => name)).size, count);
-  assert.ok(sent.every(([, type, size]) => type === "image/png" && size > 1000));
+  assert.ok(sent.every(([, type, size]) => type === "image/jpeg" && size > 1000));
   await page.getByRole("button", { name: "Авто" }).click();
   assert.equal(await cards.count(), 1);
   assert.equal(await page.evaluate(() => localStorage.getItem("fitness.shareRatio")), "auto");
-  const [download] = await Promise.all([page.waitForEvent("download"), page.getByText("Скачать PNG").click()]);
-  assert.match(download.suggestedFilename(), /-auto\.png$/);
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Сохранить" }).click()]);
+  assert.match(download.suggestedFilename(), /-auto\.jpg$/);
   assert.equal(await download.failure(), null);
-  console.log("Chrome: workout card formats, all exercises, best sets, sharing and PNG download passed");
+  console.log("Chrome: workout card formats, all exercises, best sets, sharing and JPEG download passed");
 }
 run().catch(e=>{ console.error(e); process.exitCode=1; });

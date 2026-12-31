@@ -1,10 +1,11 @@
 import { openRecovery, recoveryTitle, recoverySub } from "./recovery.js";
 ﻿import { h, clear, sheet, toast, confirmDialog, parseNum, fmtNum, fmtDate, fmtRest, icon, haptic } from "../ui.js";
-import { state, updateSettings, exportData, downloadCsv, unitLabel, logoutProfile, doneSessions, pendingCount, waitForSync, flushOfflineQueue, logBodyweight, deleteAccount, updateDisplayName, userUnit, fmtWeight, APP_VERSION } from "../store.js";
+import { state, updateSettings, unitLabel, logoutProfile, doneSessions, pendingCount, waitForSync, flushOfflineQueue, logBodyweight, deleteAccount, updateDisplayName, userUnit, fmtWeight, APP_VERSION } from "../store.js";
 import { fromKg, formatNum, bodyweightToKg, bodyweightLimits } from "../metrics.js";
 import { authErrorMessage, sendReset } from "../auth.js";
 import { t, getLang } from "../i18n.js";
 import { isStandalone, promptPwaInstall } from "../pwa.js";
+import { saveCsv, saveJson } from "../files.js";
 import { foodStrings } from "../foodStrings.js";
 import * as food from "../foodServer.js";
 
@@ -509,21 +510,13 @@ export function openSettings() {
         t("settings.exportCsvBtn"),
         t("settings.exportCsvSub"),
         h("span", { class: "stg-chevron" }, icon("chevronRight", 18)),
-        () => { downloadCsv(); toast(t("settings.csvExportedToast")); }
+        () => saveCsv(t("settings.csvExportedToast"))
       ),
       row(
         t("settings.exportJsonBtn"),
         t("settings.exportJsonSub"),
         h("span", { class: "stg-chevron" }, icon("chevronRight", 18)),
-        () => {
-          const blob = new Blob([exportData()], { type: "application/json" });
-          const a = h("a", {
-            href: URL.createObjectURL(blob),
-            download: `fitness-backup-${curUsername.replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40)}-${new Date().toISOString().slice(0, 10)}.json`
-          });
-          document.body.append(a); a.click(); a.remove();
-          setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-        }
+        () => saveJson(undefined, `fitness-backup-${curUsername.replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40)}-${new Date().toISOString().slice(0, 10)}.json`)
       ),
       row(recoveryTitle(), recoverySub(), h("span", { class: "stg-chevron" }, icon("chevronRight", 18)), openRecovery)
     );

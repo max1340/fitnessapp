@@ -728,17 +728,6 @@ export function exportCsv() {
   return "\uFEFF" + rows.join("\r\n");
 }
 
-export function downloadCsv() {
-  const blob = new Blob([exportCsv()], { type: "text/csv;charset=utf-8" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `fitness-history-${new Date().toISOString().slice(0, 10)}.csv`;
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-}
-
 export function readBackup(json) {
   const data = JSON.parse(json);
   const collections = ["exercises", "programs", "sessions"];

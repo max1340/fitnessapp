@@ -111,6 +111,7 @@ public class MainActivity extends Activity {
             }
         });
 
+        webView.addJavascriptInterface(new FileBridge(this), FileBridge.NAME);
         setContentView(webView);
 
         if (savedInstanceState != null) {

@@ -1,5 +1,6 @@
 import { h, clear, sheet, confirmDialog, toast, fmtDate, fmtShortDate, toLocalInput, fromLocalInput, parseNum, icon, iconBtn, haptic } from "../ui.js";
-import { state, downloadCsv, fmtWeight, getExercise } from "../store.js";
+import { state, fmtWeight, getExercise } from "../store.js";
+import { saveCsv } from "../files.js";
 import { editHistory } from "./recovery.js";
 import { sessionStats } from "../metrics.js";
 import { entryCard } from "./entryCard.js";
@@ -274,7 +275,7 @@ export function mount(root) {
   const moreBtn = h("button", { class: "btn block hist-more", type: "button", onclick: () => showMore() }, t("history.showMore"));
   const csvBtn = h("button", {
     class: "btn secondary block csv-export-btn", type: "button",
-    onclick: () => { downloadCsv(); toast(t("history.csvDownloadedToast")); }
+    onclick: () => saveCsv(t("history.csvDownloadedToast"))
   }, icon("download", 16), t("history.downloadCsvBtn"));
   root.append(h("div", { class: "stack" }, heat, filters, recap, summary, list, moreBtn, csvBtn));
 

@@ -331,7 +331,7 @@ function shareScreen(r, L) {
       const draw = () => drawCard(canvas, r, L);
       draw();
       document.fonts?.load('800 100px "Unbounded"', label).then(draw, () => {});
-      const file = `recap-${r.year}.png`;
+      const file = `recap-${r.year}.jpg`;
       return [
         title(label),
         note(reason(r.title.value)),
