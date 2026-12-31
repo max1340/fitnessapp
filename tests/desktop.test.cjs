@@ -20,7 +20,7 @@ async function review() {
         return route.fulfill({body:stub,contentType:"text/javascript",headers:{"Access-Control-Allow-Origin":"*"}});
       if(hostname==="fitness.invalid" && pathname==="/") return route.fulfill({path:"index.html"});
       if(hostname==="fitness.invalid" && pathname==="/admin.html") return route.fulfill({contentType:"text/html",body:"<title>panel</title>"}); // сама страница проверяется в food.browser.cjs
-      if(hostname==="fitness.invalid" && /^\/(js\/(views\/)?\w+\.js|firebase-config\.js|styles\.css|desktop\.(html|css)|icons\/icon.svg)$/.test(pathname))
+      if(hostname==="fitness.invalid" && /^\/(js\/(views\/)?\w+\.js|firebase-config\.js|styles\.css|share\.css|desktop\.(html|css)|icons\/icon.svg)$/.test(pathname))
         return route.fulfill({path:pathname.slice(1)});
       return route.abort();
     });
@@ -89,6 +89,12 @@ async function review() {
     await page.locator('[data-v="history"]').click();
     await page.locator(".hRow").first().waitFor();
     assert.equal(await page.locator(".hRow").count(),8);
+    await page.locator(".detail-heading .btnGhost").click();
+    const card = page.locator(".share-canvas").first();
+    assert.match(await card.getAttribute("aria-label"), /Грудь.*Бицепс.*Спина.*Ноги/);
+    assert.ok(await card.evaluate(c => c.clientWidth <= c.parentElement.clientWidth));
+    await page.keyboard.press("Escape");
+    await page.locator(".share-editor").waitFor({state:"detached"});
     await page.locator(".icBtn.danger").click();
     await page.locator(".sheet .btn.primary").click();
     await page.waitForFunction(()=>document.querySelectorAll(".hRow").length===7);

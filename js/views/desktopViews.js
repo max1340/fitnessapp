@@ -1,4 +1,5 @@
 import { editHistory, recoveryButton } from "./recovery.js";
+import { openSessionShare } from "./workout.js";
 // Полноценный десктоп-режим (≥1024px) для «офисных» сценариев
 // Токены, плотности, компоненты и раскладки 1:1 по референс-концепту
 import {
@@ -1345,14 +1346,7 @@ export function renderDesktopHistory() {
       h("button", {
         type: "button",
         class: "btnGhost",
-        onclick: () => {
-          if (navigator.share) {
-            navigator.share({ title: progName, text: `${progName} — ${dateFull}` }).catch(() => {});
-          } else {
-            navigator.clipboard.writeText(`${progName} — ${dateFull}`);
-            toast(isEn() ? "Copied to clipboard" : "Скопировано в буфер");
-          }
-        }
+        onclick: () => openSessionShare(session)
       }, isEn() ? "Share" : "Поделиться"),
       h("button", {
         type: "button",

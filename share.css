@@ -1,0 +1,53 @@
+/* Один и тот же предпросмотр в мобильной и настольной истории. */
+.share-editor {
+  max-width: 440px;
+  margin: 0 auto;
+  color: var(--ink);
+}
+.share-editor, .share-pages, .share-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.share-controls, .share-options, .share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.share-controls { gap: 12px; }
+.share-options {
+  background: var(--row, var(--tile));
+  border-radius: 14px;
+  padding: 3px;
+  gap: 2px;
+}
+.share-options .btn.small {
+  min-height: 36px;
+  min-width: 38px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--ink);
+}
+.share-options .btn.small.on {
+  color: var(--ink);
+  background: var(--card, var(--sheet));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .16);
+}
+.share-actions .btn { flex: 1 1 135px; min-height: 44px; padding: 8px; font-size: 14px; }
+.share-note { text-align: center; font-size: 13px; }
+.share-page + .share-page { margin-top: 10px; padding-top: 22px; border-top: 1px solid var(--line); }
+.share-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 16px;
+  box-shadow: 0 2px 16px rgba(0, 0, 0, .09);
+  outline: 1px solid var(--line);
+}
+.share-body .share-page:only-child .share-canvas[height="1920"] {
+  max-width: clamp(280px, calc((100dvh - 220px) * .5625), 440px);
+  align-self: center;
+}

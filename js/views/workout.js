@@ -5,8 +5,9 @@ import { entryCard, checkSetPR } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
 import { homeRecapCard } from "./recap.js";
 import { startRest, stopRest, pauseRest, resumeRest } from "../timer.js";
-import { renderBodyMap, ZONES, mapMuscleToZones } from "../bodyMap.js";
-import { t, tMuscle, isEn, plural } from "../i18n.js";
+import { renderBodyMap } from "../bodyMap.js";
+import { renderShareCards } from "./workoutShare.js";
+import { t, isEn } from "../i18n.js";
 import { isStandalone, promptPwaInstall, renderSlimInstallBanner } from "../pwa.js";
 
 /* ---------- Screen Wake Lock ---------- */
@@ -106,513 +107,6 @@ function hasProgramChanged(session, program) {
   return false;
 }
 
-/* ---------- Генератор карточки «Итог тренировки» (Share Card на Canvas) ---------- */
-const BODY_OUTLINE_PATH = [
-  "M -7,38 L -28,43 C -38,45 -43,55 -41,66",
-  "C -45,76 -45,88 -42,95 C -47,105 -49,117 -46,127 L -38,127",
-  "C -34,115 -32,101 -29,81 L -24,71 L -18,115",
-  "C -27,131 -28,155 -23,175 C -24,193 -24,211 -19,227 L -11,227",
-  "C -8,209 -7,191 -9,175 C -5,157 -3,139 -2,124",
-  "L 2,124 C 3,139 5,157 9,175 C 7,191 8,209 11,227 L 19,227",
-  "C 24,211 24,193 23,175 C 28,155 27,131 18,115",
-  "L 24,71 L 29,81 C 32,101 34,115 38,127 L 46,127",
-  "C 49,117 47,105 42,95 C 45,88 45,76 41,66",
-  "C 43,55 38,45 28,43 L 7,38"
-].join(" ");
-
-function rrect(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  if (ctx.roundRect) {
-    ctx.roundRect(x, y, w, h, r);
-  } else {
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y, x + w, y, r);
-    ctx.closePath();
-  }
-}
-
-function fitText(ctx, text, maxW) {
-  let s = String(text || "");
-  if (ctx.measureText(s).width <= maxW) return s;
-  while (s.length > 1 && ctx.measureText(s + "…").width > maxW) s = s.slice(0, -1);
-  return s + "…";
-}
-
-function renderShareCanvas(canvas, session, meta, theme = "dark", ratio = "9:16") {
-  const { stats, li, cmp, hasPrevious = false, prItems = [], mapItems = [] } = meta;
-  const pal = theme === "light"
-    ? {
-        bg: "#FFFFFF",
-        cardBg: "#FFFFFF",
-        kpiBg: "#F4F4F6",
-        s2: "#ECECEF",
-        line: "#EAEAEA",
-        rowLine: "#F2F2F6",
-        fg: "#0A0A0B",
-        mut: "#8E8E93",
-        barTop: "#0A0A0B",
-        barSub: "#A1A1A6",
-        badgeBg: "#0A0A0B",
-        badgeFg: "#FFFFFF",
-        bodyOutline: "#DEDEE3",
-        bodyInactive: "#ECECEF",
-        bodyActive: "#0A0A0B"
-      }
-    : {
-        bg: "#0E0E10",
-        cardBg: "#161619",
-        kpiBg: "#1C1C20",
-        s2: "#26262B",
-        line: "#2A2A2E",
-        rowLine: "#202024",
-        fg: "#F4F4F6",
-        mut: "#8E8E93",
-        barTop: "#F4F4F6",
-        barSub: "#636366",
-        badgeBg: "#F4F4F6",
-        badgeFg: "#0A0A0B",
-        bodyOutline: "#333338",
-        bodyInactive: "#222226",
-        bodyActive: "#F4F4F6"
-      };
-
-  const authorBwKg = Number(
-    session.bodyweightKg ??
-    state.settings.bodyweightKg ??
-    (state.bodyweightLog && state.bodyweightLog.length ? state.bodyweightLog[state.bodyweightLog.length - 1].weight : null)
-  ) || null;
-
-  const prNames = new Set(prItems.map(p => p.name));
-  const exRows = [];
-  let totalWorkSets = 0;
-  let totalPrCount = 0;
-  for (const e of session.entries || []) {
-    const work = (e.sets || []).filter(s => s.done && !s.isWarmup && s.reps > 0);
-    if (!work.length) continue;
-    totalWorkSets += work.length;
-    let bestSet = work[0];
-    for (const s of work) {
-      if ((s.weight ?? 0) > (bestSet.weight ?? 0) || ((s.weight ?? 0) === (bestSet.weight ?? 0) && (s.reps ?? 0) > (bestSet.reps ?? 0))) {
-        bestSet = s;
-      }
-    }
-    const exObj = getExercise(e.exerciseId);
-    const isBw = Boolean(e.isBodyweight || exObj?.isBodyweight);
-    const u = unitLabel(e.unit);
-    let bwDisplay = null;
-    if (authorBwKg && authorBwKg > 0) {
-      const conv = fromKg(authorBwKg, e.unit);
-      bwDisplay = formatNum(conv, conv % 1 === 0 ? 0 : 1);
-    }
-    const hasPr = prNames.has(e.exerciseName) || prNames.has(exObj?.name);
-    if (hasPr) totalPrCount++;
-    exRows.push({
-      name: exObj?.name || e.exerciseName,
-      setsCount: work.length,
-      weight: bestSet.weight,
-      reps: bestSet.reps,
-      unit: u,
-      isBw,
-      bwDisplay,
-      hasPr
-    });
-  }
-  const shownEx = exRows;
-
-  const W = 760;
-  const pad = 36;
-  const innerW = W - pad * 2;
-
-  // Рассчитываем высоту секции мышц
-  const sortedMuscles = [...mapItems].sort((a, b) => b.sets - a.sets).slice(0, 5);
-  const maxMuscleSets = sortedMuscles[0]?.sets || 1;
-  const mapH = 44 + Math.max(160, sortedMuscles.length * 36) + 16;
-
-  // Базовые параметры по пропорциям
-  const isStories = ratio === "9:16";
-  const statH = isStories ? 104 : 96;
-  const rowH = isStories ? (shownEx.length <= 6 ? 54 : 48) : 48;
-  const exHeaderH = 34;
-  const exTotalH = shownEx.length ? (exHeaderH + shownEx.length * rowH + 8) : 0;
-
-  // Отступы: для Stories (9:16) выделяем безопасную зону от интерфейса соцсетей сверху и снизу
-  const padTop = isStories ? 76 : 36;
-  const gapStats = isStories ? 22 : 18;
-  const gapMap = isStories ? 24 : 20;
-  const gapEx = isStories ? 28 : 24;
-  const padBottom = isStories ? 84 : 34;
-
-  const naturalH = padTop + 44 + gapStats + statH + gapMap + mapH + (shownEx.length ? (gapEx + exTotalH) : 0) + padBottom;
-
-  let H = naturalH;
-  if (ratio === "9:16") {
-    H = Math.max(Math.round(W * (16 / 9)), naturalH);
-  } else if (ratio === "4:5") {
-    H = Math.max(Math.round(W * (5 / 4)), naturalH);
-  } else if (ratio === "1:1") {
-    H = Math.max(W, naturalH);
-  }
-
-  // Распределение свободного пространства при необходимости
-  const extraH = H - naturalH;
-  const extraTop = extraH > 0 ? (isStories ? Math.min(120, Math.round(extraH * 0.28)) : Math.min(36, Math.round(extraH * 0.15))) : 0;
-  const extraGap = extraH > 0 ? (isStories ? Math.min(32, Math.round(extraH * 0.10)) : Math.min(14, Math.round(extraH * 0.08))) : 0;
-
-  const headY = padTop + extraTop;
-  const statY = headY + 44 + gapStats + extraGap;
-  const mapY = statY + statH + gapMap + extraGap;
-  const exY = mapY + mapH + gapEx + extraGap;
-
-  const scale = 2;
-  canvas.width = W * scale;
-  canvas.height = H * scale;
-  const ctx = canvas.getContext("2d");
-  ctx.scale(scale, scale);
-
-  const font = (weight, size) => `${weight} ${size}px "Golos Text", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
-
-  // 1. Фон карточки
-  ctx.fillStyle = pal.bg;
-  if (ratio === "auto") {
-    rrect(ctx, 0, 0, W, H, 28);
-    ctx.fill();
-  } else {
-    ctx.fillRect(0, 0, W, H);
-  }
-
-  // 2. Шапка: эмблема, название, никнейм и дата
-  ctx.fillStyle = pal.fg;
-  rrect(ctx, pad, headY, 44, 44, 12);
-  ctx.fill();
-
-  ctx.strokeStyle = pal.bg;
-  ctx.lineWidth = 2.4;
-  ctx.lineCap = "round";
-  ctx.save();
-  ctx.translate(pad + 10, headY + 10);
-  ctx.stroke(new Path2D("M6 8v8M3 10v4M18 8v8M21 10v4M6 12h12"));
-  ctx.restore();
-
-  // Название бренда и автор
-  ctx.fillStyle = pal.fg;
-  ctx.font = font(800, 13);
-  ctx.textBaseline = "alphabetic";
-  ctx.fillText(t("app.splashTitle").toUpperCase(), pad + 56, headY + 17);
-
-  const authorName = state.user?.displayName || "";
-  ctx.fillStyle = pal.mut;
-  ctx.font = font(500, 12);
-  ctx.fillText(authorName, pad + 56, headY + 35);
-
-  // Дата и время (справа вверху)
-  ctx.fillStyle = pal.mut;
-  ctx.font = font(500, 13);
-  ctx.textAlign = "right";
-  ctx.fillText(fmtDate(session.startedAt, true), pad + innerW, headY + 23);
-  ctx.textAlign = "left";
-
-  // 3. Сетка из 4 карточек ключевых метрик
-  const statGap = 12;
-  const statW = (innerW - statGap * 3) / 4;
-  const volUnit = userUnit();
-
-  // Подготовка данных для 4 плашек
-  // Карточка 1: Объём
-  const volVal = formatNum(fromKg(stats.volume, volUnit), 0);
-  const volSub = cmp !== null
-    ? `${cmp > 0 ? "+" : ""}${formatNum(cmp, 0)}% ${isEn() ? "vs prev." : "к прошлой"}`
-    : (hasPrevious ? "" : t("workout.sumBaselineFirst"));
-
-  // Карточка 2: Время
-  const durMin = session.durationMin || Math.max(1, Math.round(((session.finishedAt || Date.now()) - session.startedAt) / 60000)) || 0;
-  let timeVal = "";
-  if (durMin >= 60) {
-    const h = Math.floor(durMin / 60);
-    const m = durMin % 60;
-    timeVal = isEn() ? `${h} h ${m} m` : `${h} ч ${m} мин`;
-  } else {
-    timeVal = isEn() ? `${durMin} min` : `${durMin} мин`;
-  }
-  const timeSub = isEn() ? "including rest" : "включая отдых";
-
-  // Карточка 3: Рабочих сетов
-  const setsVal = String(totalWorkSets);
-  const exCount = exRows.length;
-  const setsSub = isEn()
-    ? `${exCount} ${exCount === 1 ? "exercise" : "exercises"}`
-    : `${exCount} ${plural(exCount, "упражнение", "упражнения", "упражнений")}`;
-
-  // Карточка 4: Индекс нагрузки
-  const liVal = li ? formatNum(li.li, 0) : "—";
-  const liSub = li ? (isEn() ? "100 = program base" : "100 — база") : t("workout.shareNoIndex");
-
-  const statCards = [
-    { label: t("workout.sumVolume"), val: volVal, unit: ` ${unitLabel(volUnit)}`, sub: volSub },
-    { label: t("workout.sumTime"), val: timeVal, unit: "", sub: timeSub },
-    { label: t("workout.shareWorkSets"), val: setsVal, unit: "", sub: setsSub },
-    { label: t("workout.sumLoadIndex"), val: liVal, unit: "", sub: liSub }
-  ];
-
-  statCards.forEach((sc, i) => {
-    const x = pad + i * (statW + statGap);
-    ctx.fillStyle = pal.kpiBg;
-    rrect(ctx, x, statY, statW, statH, 16);
-    ctx.fill();
-
-    // Заголовок карточки
-    ctx.fillStyle = pal.mut;
-    ctx.font = font(500, 12);
-    ctx.fillText(fitText(ctx, sc.label, statW - 24), x + 16, statY + 26);
-
-    // Главное число
-    ctx.fillStyle = pal.fg;
-    ctx.font = font(800, 24);
-    ctx.fillText(sc.val, x + 16, statY + 58);
-
-    if (sc.unit) {
-      const numW = ctx.measureText(sc.val).width;
-      ctx.font = font(700, 14);
-      ctx.fillText(sc.unit, x + 16 + numW, statY + 58);
-    }
-
-    // Подподпись
-    if (sc.sub) {
-      ctx.fillStyle = pal.mut;
-      ctx.font = font(500, 11);
-      ctx.fillText(fitText(ctx, sc.sub, statW - 24), x + 16, statY + 80);
-    }
-  });
-
-  // 4. Панель: Анатомический силуэт (Спереди + Сзади) и распределение по мышцам
-  ctx.fillStyle = pal.cardBg;
-  ctx.strokeStyle = pal.line;
-  ctx.lineWidth = 1;
-  rrect(ctx, pad, mapY, innerW, mapH, 20);
-  ctx.fill();
-  ctx.stroke();
-
-  // Заголовок панели
-  ctx.fillStyle = pal.mut;
-  ctx.font = font(700, 11);
-  ctx.fillText(t("workout.musclesWorked").toUpperCase(), pad + 20, mapY + 26);
-
-  // Справа в заголовке панели: "5 мышечных групп"
-  const mgCount = mapItems.length;
-  const groupsText = isEn()
-    ? `${mgCount} ${mgCount === 1 ? "muscle group" : "muscle groups"}`
-    : `${mgCount} ${plural(mgCount, "мышечная группа", "мышечные группы", "мышечных групп")}`;
-  ctx.font = font(500, 12);
-  ctx.textAlign = "right";
-  ctx.fillText(groupsText, pad + innerW - 20, mapY + 26);
-  ctx.textAlign = "left";
-
-  const zoneStats = new Map();
-  let maxZoneSets = 0;
-  for (const item of mapItems) {
-    const sets = Number(item.sets) || 0;
-    if (sets <= 0) continue;
-    for (const zid of mapMuscleToZones(item.muscle)) {
-      const prev = zoneStats.get(zid) || 0;
-      const next = prev + sets;
-      zoneStats.set(zid, next);
-      if (next > maxZoneSets) maxZoneSets = next;
-    }
-  }
-
-  const drawFigure = (side, cx, cy, sc) => {
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.scale(sc, sc);
-
-    // Голова
-    ctx.fillStyle = pal.bodyInactive;
-    ctx.strokeStyle = pal.bodyOutline;
-    ctx.lineWidth = 1.3;
-    ctx.beginPath();
-    ctx.arc(0, 18, 11, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.stroke(new Path2D("M -6,28 L -7,38 M 6,28 L 7,38"));
-    const bodyP = new Path2D(BODY_OUTLINE_PATH);
-    ctx.save();
-    ctx.fillStyle = pal.bodyInactive;
-    ctx.fill(bodyP);
-    ctx.restore();
-    ctx.stroke(bodyP);
-
-    for (const z of ZONES.filter(x => x.side === side)) {
-      const sets = zoneStats.get(z.id) || 0;
-      const ratio = maxZoneSets > 0 && sets > 0 ? sets / maxZoneSets : 0;
-      ctx.save();
-      if (sets === 0) {
-        ctx.fillStyle = pal.bodyInactive;
-        ctx.strokeStyle = pal.bodyOutline;
-        ctx.lineWidth = 1;
-      } else {
-        ctx.fillStyle = pal.bodyActive;
-        ctx.globalAlpha = Math.max(0.40, Math.min(1.0, 0.40 + ratio * 0.60));
-        ctx.strokeStyle = pal.bodyActive;
-        ctx.lineWidth = 1.2;
-      }
-      for (const d of z.paths) {
-        const p = new Path2D(d);
-        ctx.fill(p);
-        ctx.globalAlpha = 1;
-        ctx.stroke(p);
-        if (sets > 0) ctx.globalAlpha = Math.max(0.40, Math.min(1.0, 0.40 + ratio * 0.60));
-      }
-      ctx.restore();
-    }
-    ctx.restore();
-  };
-
-  drawFigure("front", pad + 64, mapY + 44, 0.64);
-  drawFigure("back", pad + 152, mapY + 44, 0.64);
-
-  // Правая колонка внутри панели мышц — полоски мышечных групп
-  const listX = pad + 242;
-  const listW = innerW - 262;
-
-  sortedMuscles.forEach((m, idx) => {
-    const ry = mapY + 54 + idx * 36;
-    const mName = tMuscle(m.muscle);
-    const pct = Math.round((m.sets / (totalWorkSets || 1)) * 100);
-
-    // Название мышцы
-    ctx.fillStyle = pal.fg;
-    ctx.font = font(700, 13);
-    ctx.fillText(fitText(ctx, mName, listW - 130), listX, ry);
-
-    // Сеты и процент
-    const statText = isEn()
-      ? `${m.sets} sets · ${pct}%`
-      : `${m.sets} сет. · ${pct}%`;
-    ctx.font = font(800, 13);
-    ctx.fillStyle = pal.fg;
-    ctx.textAlign = "right";
-    ctx.fillText(statText, listX + listW, ry);
-    ctx.textAlign = "left";
-
-    // Полоска
-    const barY = ry + 7;
-    const barH = 6;
-    ctx.fillStyle = pal.s2;
-    rrect(ctx, listX, barY, listW, barH, 3);
-    ctx.fill();
-
-    const fillW = Math.max(10, (m.sets / maxMuscleSets) * listW);
-    ctx.fillStyle = idx === 0 ? pal.barTop : pal.barSub;
-    rrect(ctx, listX, barY, fillW, barH, 3);
-    ctx.fill();
-  });
-
-  // 5. Список выполненных упражнений
-  if (shownEx.length) {
-    ctx.fillStyle = pal.mut;
-    ctx.font = font(700, 11);
-    ctx.fillText(t("workout.shareExercises").toUpperCase(), pad + 4, exY + 14);
-
-    if (totalPrCount > 0) {
-      ctx.font = font(700, 11);
-      ctx.textAlign = "right";
-      ctx.fillText(`PR: ${totalPrCount}`, pad + innerW, exY + 14);
-      ctx.textAlign = "left";
-    }
-
-    const startY = exY + 28;
-
-    shownEx.forEach((row, idx) => {
-      const ry = startY + idx * rowH;
-      const textY = ry + Math.round(rowH / 2) + 5;
-
-      // 1. Номер
-      ctx.fillStyle = pal.mut;
-      ctx.font = font(700, 13);
-      ctx.fillText(String(idx + 1), pad + 4, textY);
-
-      // 2. PR бейдж (если есть в этой строке)
-      if (row.hasPr) {
-        const bx = pad + innerW - 30;
-        ctx.fillStyle = pal.badgeBg;
-        rrect(ctx, bx, ry + Math.round(rowH / 2) - 9, 30, 18, 9);
-        ctx.fill();
-        ctx.fillStyle = pal.badgeFg;
-        ctx.font = font(800, 10);
-        ctx.textAlign = "center";
-        ctx.fillText("PR", bx + 15, textY);
-        ctx.textAlign = "left";
-      }
-
-      // 3. Форматирование веса и повторов (свой вес + дополнительный для упражнений с собственным весом)
-      let valText = "";
-      if (row.isBw) {
-        const bwStr = row.bwDisplay ? `${row.bwDisplay}` : (isEn() ? "BW" : "СВ");
-        if ((row.weight ?? 0) > 0) {
-          valText = `${bwStr} + ${fmtNum(row.weight)} ${row.unit} × ${row.reps}`;
-        } else if (row.bwDisplay) {
-          valText = `${row.bwDisplay} ${row.unit} × ${row.reps}`;
-        } else {
-          valText = `${bwStr} × ${row.reps}`;
-        }
-      } else {
-        valText = (row.weight ?? 0) > 0
-          ? `${fmtNum(row.weight)} ${row.unit} × ${row.reps}`
-          : `${row.reps} ${isEn() ? "reps" : "повт."}`;
-      }
-
-      // Столбец Вес и повторы (фиксированный правый край для всех строк)
-      ctx.fillStyle = pal.fg;
-      ctx.font = font(800, 14);
-      ctx.textAlign = "right";
-      const valX = totalPrCount > 0 ? (pad + innerW - 40) : (pad + innerW);
-      ctx.fillText(valText, valX, textY);
-      ctx.textAlign = "left";
-
-      // 4. Столбец подходов (отдельный фиксированный столбец, чтобы количество не прыгало туда-сюда)
-      ctx.fillStyle = pal.mut;
-      ctx.font = font(500, 12);
-      ctx.textAlign = "right";
-      const setsText = isEn()
-        ? `${row.setsCount} ${row.setsCount === 1 ? "set" : "sets"}`
-        : `${row.setsCount} ${plural(row.setsCount, "сет", "сета", "сетов")}`;
-      const setsColRightX = valX - 146;
-      ctx.fillText(setsText, setsColRightX, textY);
-      ctx.textAlign = "left";
-
-      // 5. Название упражнения (от pad + 32 до границы столбца подходов)
-      ctx.fillStyle = pal.fg;
-      ctx.font = font(800, 14);
-      const maxNameW = setsColRightX - 60 - (pad + 32);
-      ctx.fillText(fitText(ctx, row.name, maxNameW), pad + 32, textY);
-
-      // Разделитель между строками упражнений
-      if (idx < shownEx.length - 1) {
-        ctx.strokeStyle = pal.rowLine;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(pad, ry + rowH - 1);
-        ctx.lineTo(pad + innerW, ry + rowH - 1);
-        ctx.stroke();
-      }
-    });
-  }
-
-  // 6. Подвал (аккуратный брендинг для формата Stories)
-  if (isStories) {
-    ctx.save();
-    ctx.fillStyle = pal.mut;
-    ctx.font = font(700, 11);
-    ctx.textAlign = "center";
-    const brandFooter = isEn() ? "WORKOUTS · PROGRESS TRACKER" : "ТРЕНИРОВКИ · ТВОЙ ПРОГРЕСС";
-    ctx.fillText(brandFooter, W / 2, H - 36);
-    ctx.restore();
-  }
-}
-
 /* ---------- Отправка картинки: системный шаринг → буфер обмена → файл ---------- */
 const canvasBlob = canvas => new Promise(res => canvas.toBlob(res, "image/png"));
 
@@ -659,72 +153,96 @@ export function openShareCard(session, meta) {
     if (saved && ["9:16", "4:5", "1:1", "auto"].includes(saved)) cardRatio = saved;
   } catch { /* ignore */ }
 
-  const canvas = h("canvas", { class: "share-canvas" });
-
-  const darkBtn = h("button", {
-    type: "button",
-    class: "btn small tag" + (cardTheme === "dark" ? " on" : ""),
-    onclick: () => { cardTheme = "dark"; syncControls(); redraw(); }
-  }, t("workout.shareThemeDark"));
-  const lightBtn = h("button", {
-    type: "button",
-    class: "btn small tag" + (cardTheme === "light" ? " on" : ""),
-    onclick: () => { cardTheme = "light"; syncControls(); redraw(); }
-  }, t("workout.shareThemeLight"));
-
-  const RATIOS = [
-    { id: "9:16", labelKey: "workout.shareRatioStories" },
-    { id: "4:5", labelKey: "workout.shareRatioPost" },
-    { id: "1:1", labelKey: "workout.shareRatioSquare" },
-    { id: "auto", labelKey: "workout.shareRatioAuto" }
-  ];
-
-  const ratioBtns = RATIOS.map(r => {
-    const btn = h("button", {
-      type: "button",
-      class: "btn small tag" + (cardRatio === r.id ? " on" : ""),
+  const preview = h("div", { class: "share-pages" });
+  const title = session.programName || t("app.name");
+  const options = (items, selected, change) => {
+    const buttons = items.map(([value, key, label]) => h("button", {
+      type: "button", class: "btn small tag", "aria-label": t(key), title: t(key),
       onclick: () => {
-        cardRatio = r.id;
-        try { localStorage.setItem("fitness.shareRatio", cardRatio); } catch {}
-        syncControls();
+        if (selected === value) return;
+        selected = value;
+        change(value);
+        sync();
         redraw();
       }
-    }, t(r.labelKey));
-    return { id: r.id, btn };
+    }, label || t(key)));
+    function sync() {
+      buttons.forEach((btn, i) => {
+        btn.classList.toggle("on", selected === items[i][0]);
+        btn.setAttribute("aria-pressed", String(selected === items[i][0]));
+      });
+    }
+    sync();
+    return h("div", { class: "share-options" }, buttons);
+  };
+  const controls = h("div", { class: "share-controls" },
+    options([["light", "workout.shareThemeLight", icon("sun", 18)], ["dark", "workout.shareThemeDark", icon("moon", 18)]],
+      cardTheme, v => { cardTheme = v; }),
+    options([["9:16", "workout.shareRatioStories", "9:16"], ["4:5", "workout.shareRatioPost", "4:5"],
+      ["1:1", "workout.shareRatioSquare", "1:1"], ["auto", "workout.shareRatioAuto"]], cardRatio, v => {
+      cardRatio = v;
+      try { localStorage.setItem("fitness.shareRatio", v); } catch {}
+    })
+  );
+
+  function releaseCanvases() {
+    for (const el of preview.querySelectorAll("canvas")) el.width = el.height = 0;
+    preview.replaceChildren();
+  }
+
+  function redraw() {
+    releaseCanvases();
+    const cards = renderShareCards(session, meta, cardTheme, cardRatio);
+    if (!cards.length) {
+      preview.append(h("p", { class: "muted" }, isEn() ? "No completed working sets." : "Нет выполненных рабочих сетов."));
+      return;
+    }
+    const date = new Date(session.startedAt).toISOString().slice(0, 10);
+    const stem = `workout-${date}-${cardRatio.replace(":", "x")}`;
+    const multi = cards.length > 1;
+    const names = cards.map((_, i) => stem + (multi ? `-${i + 1}` : "") + ".png");
+    if (multi) {
+      const note = isEn() ? `Cards: ${cards.length}. Scroll to see all parts.` : `Карточек: ${cards.length}. Все части показаны ниже.`;
+      preview.append(h("small", { class: "share-note", role: "status" }, note));
+      if (navigator.share && navigator.canShare) {
+        const send = h("button", {
+          class: "btn primary", type: "button",
+          onclick: async () => {
+            send.disabled = true;
+            try {
+              const blobs = await Promise.all(cards.map(canvasBlob));
+              if (blobs.some(b => !b)) throw new Error("PNG encoding failed");
+              const files = blobs.map((blob, i) => new File([blob], names[i], { type: "image/png" }));
+              if (!navigator.canShare({ files })) throw new Error("Multi-file sharing unavailable");
+              await navigator.share({ files, title });
+              haptic("success");
+            } catch (e) {
+              if (e.name !== "AbortError") toast(isEn() ? "Share each card separately." : "Отправьте каждую карточку отдельно.");
+            } finally { send.disabled = false; }
+          }
+        }, icon("share", 18), isEn() ? "Share all" : "Поделиться всеми");
+        preview.append(send);
+      }
+    }
+    cards.forEach((canvas, i) => {
+      preview.append(h("div", { class: "share-page" }, canvas,
+        h("div", { class: "share-actions" },
+          h("button", { class: "btn", type: "button", onclick: () => downloadImage(canvas, names[i]) },
+            icon("download", 18), t("workout.shareDownload")),
+          h("button", { class: "btn primary", type: "button", onclick: () => shareImage(canvas, names[i], title) },
+            icon("share", 18), t("workout.shareAction"))
+        )
+      ));
+    });
+  }
+
+  const dialog = sheet(h("div", { class: "share-editor" }, controls, preview), {
+    title: t("workout.shareTitle"), full: true, onClose: releaseCanvases, bodyClass: "share-body"
   });
-
-  const syncControls = () => {
-    darkBtn.classList.toggle("on", cardTheme === "dark");
-    lightBtn.classList.toggle("on", cardTheme === "light");
-    ratioBtns.forEach(({ id, btn }) => btn.classList.toggle("on", cardRatio === id));
-  };
-
-  const redraw = () => {
-    renderShareCanvas(canvas, session, meta, cardTheme, cardRatio);
-  };
-
   redraw();
-
-  const fileName = () => {
-    const d = new Date(session.startedAt).toISOString().slice(0, 10);
-    const r = cardRatio.replace(":", "x");
-    return `workout-${d}-${r}.png`;
-  };
-
-  const downloadPng = () => downloadImage(canvas, fileName());
-  const sharePng = () => shareImage(canvas, fileName(), session.programName || t("app.name"));
-
-  sheet(h("div", { class: "stack", style: "gap:12px" },
-    h("div", { class: "share-controls" },
-      h("div", { class: "share-controls-row" }, darkBtn, lightBtn),
-      h("div", { class: "share-controls-row" }, ...ratioBtns.map(x => x.btn))
-    ),
-    h("div", { class: "share-canvas-wrap" }, canvas),
-    h("div", { class: "row gap" },
-      h("button", { class: "btn grow", type: "button", onclick: downloadPng }, icon("download", 18), t("workout.shareDownload")),
-      h("button", { class: "btn primary grow", type: "button", onclick: sharePng }, icon("share", 18), t("workout.shareAction"))
-    )
-  ), { title: t("workout.shareTitle"), full: true });
+  if (document.fonts?.status === "loading") {
+    document.fonts.ready.then(() => { if (!dialog.closed) redraw(); });
+  }
 }
 
 /* ---------- Итоговая сводка и прямой шаринг ---------- */
@@ -761,7 +279,7 @@ export function computeSummaryMeta(session) {
       const parts = [];
       if (bestW !== null) parts.push(t("workout.prWeight", { val: formatNum(fromKg(bestW, e.unit), 1), u }));
       if (bestE1 !== null) parts.push(`e1RM ${formatNum(fromKg(bestE1, e.unit), 1)} ${u}`);
-      prItems.push({ name: e.exerciseName, text: parts.join(" · ") });
+      prItems.push({ exerciseId: e.exerciseId, name: e.exerciseName, text: parts.join(" · ") });
     }
   }
 
@@ -875,7 +393,7 @@ export function showSummary(session, { onUndo } = {}) {
     h("div", { class: "row gap" },
       h("button", {
         class: "btn grow", type: "button",
-        onclick: () => openShareCard(session, { stats, li, cmp, hasPrevious, prItems, mapItems })
+        onclick: () => openShareCard(session, { stats, prItems })
       }, icon("share", 18), t("workout.shareBtn")),
       h("button", { class: "btn primary grow", type: "button", onclick: () => sh.close() }, t("common.done"))
     ),

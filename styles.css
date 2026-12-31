@@ -2039,26 +2039,6 @@ input[type="checkbox"]:not(.ios-switch):checked::after { transform: rotate(-45de
 .key.dashed { border-top: 4px dashed var(--mut); }
 .key.dotted { border-top: 2px dotted var(--mut); }
 
-/* ---------- Карточка «Итог тренировки» (Share Card) ---------- */
-.share-canvas-wrap {
-  display: flex; justify-content: center; align-items: center;
-  background: var(--bg); border: 1px solid var(--line); border-radius: 20px; padding: 12px;
-  overflow: hidden; min-height: 240px;
-}
-.share-canvas {
-  max-width: 100%; max-height: 56vh; width: auto; height: auto; display: block; border-radius: 16px;
-  box-shadow: 0 10px 32px rgba(0, 0, 0, .22);
-}
-.share-controls {
-  display: flex; flex-direction: column; gap: 8px; align-items: center; width: 100%;
-}
-.share-controls-row {
-  display: flex; gap: 6px; justify-content: center; align-items: center; flex-wrap: wrap;
-}
-.share-divider {
-  display: none;
-}
-
 /* ---------- Анимации ---------- */
 @keyframes fade-up { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
 @keyframes toast-in { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
