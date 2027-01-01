@@ -103,6 +103,15 @@ function timeScreen(r, L) {
   };
 }
 
+function caloriesScreen(r, L) {
+  const { kcal, mean, sessions } = r.calories;
+  return {
+    id: "calories",
+    text: [L.caloriesTitle, `${fmtInt(kcal)} ${L.kcalWord}`, L.avgCalories(mean), L.caloriesFrom(sessions, r.total)],
+    nodes: () => [title(L.caloriesTitle), big(fmtInt(kcal), L.kcalWord), h("p", { class: "rc-lead" }, L.avgCalories(mean)), note(L.caloriesFrom(sessions, r.total))]
+  };
+}
+
 function weightScreen(r, L) {
   const { kg, comparison } = r.tonnage;
   const tons = kg >= 1000;
@@ -348,6 +357,7 @@ function buildScreens(r, L) {
   return [
     monthsScreen(r, L),
     r.time && timeScreen(r, L),
+    r.calories && caloriesScreen(r, L),
     r.tonnage && weightScreen(r, L),
     r.main && mainScreen(r, L),
     r.growth ? growthScreen(r, L) : r.record && recordScreen(r, L),

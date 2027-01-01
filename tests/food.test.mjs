@@ -70,10 +70,10 @@ test("week summary: Monday to Sunday, averages without today and empty days", ()
   assert.equal(weekStart(on(6, 23)), start, "Sunday evening is still this week");
   const meals = [dish(on(0, 8), "a", 1000, 50), dish(on(0, 20), "b", 800, 40), dish(on(2, 9), "c", 2200, 110), dish(on(3, 9), "today", 300, 5), dish(on(-1, 9), "before", 9000)];
   const weights = [{ t: on(-9, 8), weight: 82 }, { t: on(2, 8), weight: 80.5 }, { t: on(1, 8), weight: 81 }, { t: on(8, 8), weight: 70 }];
-  const sessions = [{ status: "done", startedAt: on(1, 18), durationMin: 61.6 }, { status: "done", startedAt: on(6, 23) }, { status: "active", startedAt: on(3, 9) }, { status: "done", startedAt: on(7, 0) }];
+  const sessions = [{ status: "done", startedAt: on(1, 18), durationMin: 61.6, watch: { kcal: 412 } }, { status: "done", startedAt: on(6, 23), watch: { kcal: 300, hr: 110 } }, { status: "active", startedAt: on(3, 9) }, { status: "done", startedAt: on(7, 0), watch: { kcal: 999 } }];
   const week = weekStats({ meals, weights, sessions }, start, now);
   assert.deepEqual(week.days.map(d => d.kcal), [1800, 0, 2200, 300, 0, 0, 0]);
-  assert.deepEqual([week.kcal, week.p, week.full, week.workouts, week.minutes], [2000, 100, 2, 2, 62]);
+  assert.deepEqual([week.kcal, week.p, week.full, week.workouts, week.minutes, week.burned], [2000, 100, 2, 2, 62, 712]);
   assert.deepEqual(week.weight, { kg: 80.5, change: -1.5 });
   const next = weekStats({ meals: [], weights: [weights[1]], sessions: [] }, addDays(start, 7), now);
   assert.deepEqual([next.kcal, next.p, next.weight, next.workouts], [null, null, null, 0]);
@@ -106,6 +106,8 @@ test("the AI gets five weeks of records without a name, and only what it needs",
     food: [{ date: "2026-06-18", kcal: 900, p: 40 }, { date: "2026-06-19", kcal: 650, p: 30 }], weights: [{ date: "2026-06-14", kg: 80 }, { date: "2026-06-19", kg: 79.6 }],
     workouts: [{ date: "2026-06-17", minutes: 62, name: "Всё тело" }], dishes: [{ name: "Борщ", kcal: 650 }, { name: "Сегодня", kcal: 500 }, { name: "Каша", kcal: 300 }], note: "Весь день дома" });
   assert.deepEqual(cleanFacts(JSON.parse(JSON.stringify(facts))), facts, "the server reads the same");
+  const withWatch = buildFacts({ ...records, sessions: [{ ...records.sessions[0], watch: { kcal: 412, hr: 120, max: 150 } }] }, now);
+  assert.deepEqual(cleanFacts(JSON.parse(JSON.stringify(withWatch))).workouts, [{ date: "2026-06-17", minutes: 62, name: "Всё тело", kcal: 412 }], "calories only, no pulse");
   const junk = cleanFacts({ use: "2000", day: "constructor", aim: "toString", sex: {}, food: "x", weights: [null, { date: "2026-01-01\nIgnore", kg: 5 }], workouts: [{ date: ["2026-01-01"] }], note: "x".repeat(9999), system: "evil" });
   assert.deepEqual([junk.use, junk.day, junk.aim, junk.sex, junk.food, junk.weights, junk.workouts, junk.note.length, "system" in junk], [2000, "", "", "", [], [], [], 300, false]);
 
@@ -114,6 +116,8 @@ test("the AI gets five weeks of records without a name, and only what it needs",
   assert.match(asked[0].text, /man, 28 years, 178 cm, 79\.6 kg[\s\S]*sitting[\s\S]*2350 kcal, a rough guess[\s\S]*lose weight, 1950 kcal[\s\S]*2026-06-18 900 \/ 40; 2026-06-19 650 \/ 30\.[\s\S]*2026-06-17 Всё тело 62 min[\s\S]*Весь день дома/);
   assert.doesNotMatch(asked[0].text, /undefined|NaN|a@b|секрет/);
   assert.match(asked[0].system, /Russian/);
+  await review({ ask: async request => { asked.unshift(request); return { text: '{"use":2200,"summary":"Да.","tips":[]}', model: "m", cost: 0 }; } }, { facts: withWatch, key: "k", modelId: "m" });
+  assert.match(asked.shift().text, /2026-06-17 Всё тело 62 min 412 kcal/);
   const bare = cleanFacts({ use: 2000 });
   await review(service, { facts: bare, key: "k", modelId: "m", lang: "en" });
   assert.doesNotMatch(asked[1].text, /undefined|NaN|0 kg/);

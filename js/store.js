@@ -2,6 +2,7 @@ import { keepCopy, forgetCopies } from "./backups.js";
 import { forgetPhotos } from "./foodPhotos.js";
 import { convertWeight, fromKg, formatNum } from "./metrics.js";
 import { GOALS_ID, NUTRIENTS, readMeal } from "./food.js";
+import { watchOf } from "./watchData.js";
 ﻿// Хранилище состояния в памяти поверх Firebase Realtime Database + локального офлайн-кэша.
 // Аккаунт = пользователь Firebase Auth; все данные и локальные ключи привязаны к uid.
 import {
@@ -510,12 +511,28 @@ function comparable(doc) {
   return pairs.length ? Object.fromEntries(pairs) : null;
 }
 
+/** Не изменилась ли завершённая тренировка с тех пор, как её прочитали. */
+const sameAs = original => value => value && JSON.stringify(comparable(normalizeDoc("sessions", value))) ===
+  JSON.stringify(comparable(normalizeDoc("sessions", original)));
+
+/** Дописывает к завершённой тренировке данные часов (js/watch.js). Остальное не меняется, поэтому копия не нужна. */
+export async function addWatchData(original, watch) {
+  const owner = getSpaceUser(), same = sameAs(original);
+  if (!owner || original.status !== "done" || !same(getSession(original.id))) return false;
+  const edited = { ...original, watch };
+  if (!await guardedWrite(owner, "sessions", original.id, edited, same)) return false;
+  if (same(getSession(original.id))) {
+    state.sessions = state.sessions.map(s => s.id === original.id ? edited : s);
+    emit();
+  }
+  return true;
+}
+
 export async function changeHistory(original, edited = null) {
   const owner = getSpaceUser();
   if (!owner || original.status !== "done" || (edited && (edited.id !== original.id || edited.status !== "done")))
     throw new Error(t("settings.importInvalid"));
-  const same = value => value && JSON.stringify(comparable(normalizeDoc("sessions", value))) ===
-    JSON.stringify(comparable(normalizeDoc("sessions", original)));
+  const same = sameAs(original);
   if (!same(getSession(original.id))) return false;
   const key = await keepCopy(owner, edited ? "before" : "trash", edited ? exportData() :
     JSON.stringify({ app: "fitness-tracker", version: 1, sessions: [original] }));
@@ -713,6 +730,7 @@ export function exportCsv() {
     const dateStr = `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}.${d.getFullYear()}`;
     const timeStr = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
     const bw = s.bodyweightKg ?? state.settings.bodyweightKg ?? "";
+    const { kcal, hr, max } = watchOf(s);
     (s.entries || []).forEach((e, eIdx) => {
       const ex = getExercise(e.exerciseId);
       const muscle = tMuscle(ex?.muscleGroup || e.muscleGroup || "");
@@ -734,7 +752,8 @@ export function exportCsv() {
           esc(numStr(set.weight ?? 0)),
           esc(unitLabel(e.unit)),
           esc(set.reps ?? ""),
-          esc(e.note || "")
+          esc(e.note || ""),
+          kcal || "", hr || "", max || ""
         ].join(";"));
       });
     });

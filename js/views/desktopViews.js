@@ -1,5 +1,6 @@
 import { editHistory, recoveryButton } from "./recovery.js";
 import { openSessionShare } from "./workout.js";
+import { watchOf, watchTotals } from "../watchData.js";
 // Полноценный десктоп-режим (≥1024px) для «офисных» сценариев
 // Токены, плотности, компоненты и раскладки 1:1 по референс-концепту
 import {
@@ -1096,6 +1097,16 @@ export function renderDesktopProgress() {
     detailBreakdownBtn
   );
 
+  // Калории и пульс с часов: карточка есть, только когда есть данные
+  const burned = watchTotals(filteredSessions);
+  const tile = (label, value) => value ? h("div", {}, h("span", {}, label), h("b", {}, formatNumber(value))) : null;
+  const cardWatch = burned.count || burned.hr ? h("div", { class: "card sp12 watch-card" },
+    h("h4", {}, t("progress.watch")),
+    h("div", { class: "miniKpi", style: "margin:0" },
+      tile(t("watch.kcal"), burned.kcal), tile(t("progress.watchPerWorkout"), burned.mean), tile(t("watch.hr"), burned.hr)),
+    burned.count && burned.count < workoutsCount ? h("div", { class: "sub", style: "margin-top:10px" }, t("progress.watchPart", { n: burned.count, all: workoutsCount })) : null
+  ) : null;
+
   // PRs Table Card (span 6)
   const cardPr = h("div", { class: "card sp6" },
     h("h4", {}, t("progress.personalRecords") || "Личные рекорды")
@@ -1165,7 +1176,7 @@ export function renderDesktopProgress() {
     )
   );
 
-  dash.append(kpi1, kpi2, kpi3, kpi4, cardLoad, cardBalance, cardPr, cardExProgress, cardHeatmap);
+  dash.append(...[kpi1, kpi2, kpi3, kpi4, cardWatch, cardLoad, cardBalance, cardPr, cardExProgress, cardHeatmap].filter(Boolean));
   container.append(topbar, dash);
   return liveView(container, () => stable([finished(), byId(state.programs), byId(state.exercises)]), () => {
     sharedState.progressExerciseId = activeExId || null;
@@ -1371,7 +1382,8 @@ export function renderDesktopHistory() {
       h("div", {}, h("span", {}, isEn() ? "Volume" : "Объём"), h("b", {}, volText(sVol))),
       h("div", {}, h("span", {}, isEn() ? "Time" : "Время"), h("b", {}, minText(sessionMinutes(session)))),
       h("div", {}, h("span", {}, isEn() ? "Sets" : "Сетов"), h("b", {}, String(sSets))),
-      h("div", {}, h("span", {}, isEn() ? "Index" : "Индекс"), h("b", {}, index == null ? "—" : String(Math.round(index))))
+      h("div", {}, h("span", {}, isEn() ? "Index" : "Индекс"), h("b", {}, index == null ? "—" : String(Math.round(index)))),
+      ...["kcal", "hr", "max"].filter(k => watchOf(session)[k]).map(k => h("div", {}, h("span", {}, t("watch." + k)), h("b", {}, String(watchOf(session)[k]))))
     );
 
     rightCard.append(headRow, miniKpi);
@@ -1499,7 +1511,8 @@ function openEditWorkoutDrawer(session, onSaved) {
         }
         busy = true;
         const ok = await editHistory(base, { ...base, note: noteInput.value.trim(), durationMin,
-          finishedAt: durationMin === base.durationMin ? base.finishedAt : base.startedAt + durationMin * 60000 });
+          finishedAt: durationMin === base.durationMin ? base.finishedAt : base.startedAt + durationMin * 60000,
+          ...(durationMin === base.durationMin ? {} : { watch: null }) }); // данные часов взяты за прежнее время
         busy = false;
         if (!ok) return;
         toast(isEn() ? "Workout updated" : "Тренировка обновлена");

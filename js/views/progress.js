@@ -4,6 +4,7 @@ import { lineChart } from "../chart.js";
 import { renderBodyMap } from "../bodyMap.js";
 import { openExerciseHistory } from "./exercises.js";
 import { t, tMuscle } from "../i18n.js";
+import { watchOf, watchTotals } from "../watchData.js";
 import {
   liSeries, movingAverage, changeOverWeeks, personalRecords, pickBaseline, canBeBaseline, byStart, formatNum,
   entryTopWeight, entryE1rm, entryVolume, sessionStats, fromKg, bodyweightToKg, bodyweightLimits, LI_WEIGHTS
@@ -129,6 +130,20 @@ function muscleSection(periodDays) {
     rows.length ? bars : h("p", { class: "pg-hint" }, t("progress.noSetsInPeriod")))];
 }
 
+/** Калории и пульс с часов за период. Данных нет — раздела тоже нет. */
+function watchSection(periodDays) {
+  const cutoff = periodDays > 0 ? Date.now() - periodDays * 864e5 : 0;
+  const list = doneSessions().filter(s => s.startedAt >= cutoff).sort(byStart), sum = watchTotals(list);
+  if (!sum.count && !sum.hr) return [];
+  const main = sum.count ? [fmtGroup(sum.kcal), h("em", {}, t("watch.kcal"))] : [String(sum.hr), h("em", {}, t("watch.hr"))];
+  const notes = [sum.count > 1 ? t("progress.watchMean", { n: fmtGroup(sum.mean) }) : "", sum.count && sum.hr ? t("progress.watchPulse", { n: sum.hr }) : ""].filter(Boolean).join(" · ");
+  const points = list.filter(s => watchOf(s).kcal).map(s => ({ t: s.startedAt, y: watchOf(s).kcal, label: `${watchOf(s).kcal} ${t("watch.kcal")}` }));
+  return [heading(t("progress.watch")), h("section", { class: "pg-card prog-watch" },
+    h("div", { class: "pg-figure" }, h("strong", {}, main), notes ? h("small", {}, notes) : null,
+      sum.count && sum.count < list.length ? h("small", {}, t("progress.watchPart", { n: sum.count, all: list.length })) : null),
+    points.length > 1 ? lineChart(points, { height: 140, fmt: v => formatNum(v, 0), label: t("progress.watchPerWorkout") }) : null)];
+}
+
 export function showFormula() {
   const pct = n => Math.round(n * 100) + "%";
   sheet(h("div", { class: "stack formula" },
@@ -165,7 +180,7 @@ export function mount(root) {
     progs.forEach(p => select.append(h("option", { value: p.id, selected: p.id === programId }, p.name)));
 
     const typing = document.activeElement === bwInput;
-    clear(content).append(periodControl(paint), overviewCard(globalPeriod), ...muscleSection(globalPeriod));
+    clear(content).append(periodControl(paint), overviewCard(globalPeriod), ...watchSection(globalPeriod), ...muscleSection(globalPeriod));
 
     const done = programId ? doneSessions(programId).sort(byStart) : [];
     content.append(heading(t("progress.loadIndex"), programId ? programPick : null),

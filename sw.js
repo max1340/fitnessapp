@@ -1,12 +1,12 @@
 // Service worker: app shell (precache) + runtime-кэш модулей Firebase с CDN gstatic.
 // Увеличивайте CACHE_VERSION при каждом релизе, чтобы клиенты обновили оболочку.
-const CACHE_VERSION = "v96";
+const CACHE_VERSION = "v97";
 const SHELL_CACHE = "fitness-shell-" + CACHE_VERSION;
 const RUNTIME_CACHE = "fitness-runtime-" + CACHE_VERSION;
 
 const SHELL = [
   "./", "index.html", "desktop.html", "food.html", "admin.html", "styles.css", "recap.css", "desktop.css", "food.css", "manifest.webmanifest", "firebase-config.js",
-  "js/theme-init.js", "js/splash-init.js", "js/app.js", "js/desktopApp.js", "js/shell.js", "js/palette.js", "js/i18n.js", "js/auth.js", "js/db.js", "js/store.js", "js/metrics.js", "js/chart.js", "js/bodyMap.js", "js/timer.js", "js/ui.js", "js/files.js", "js/pwa.js", "js/updates.js", "js/pages.js",
+  "js/theme-init.js", "js/splash-init.js", "js/app.js", "js/desktopApp.js", "js/shell.js", "js/palette.js", "js/i18n.js", "js/auth.js", "js/db.js", "js/store.js", "js/metrics.js", "js/chart.js", "js/bodyMap.js", "js/timer.js", "js/ui.js", "js/files.js", "js/watch.js", "js/watchData.js", "js/pwa.js", "js/updates.js", "js/pages.js",
   "js/views/auth.js", "js/views/workout.js", "js/views/workoutShare.js", "share.css", "js/views/programs.js", "js/views/exercises.js", "js/views/progress.js",
   "js/recap.js", "js/recapStrings.js", "js/views/recap.js", "js/backups.js", "js/views/recovery.js", "js/views/history.js", "js/views/settings.js", "js/views/entryCard.js", "js/views/desktopViews.js",
   // vendor/anthropic.js сюда не входит: он нужен только вместе с сетью и докачивается при первом фото

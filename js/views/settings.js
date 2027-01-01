@@ -9,6 +9,7 @@ import { saveCsv, saveJson } from "../files.js";
 import { foodStrings } from "../foodStrings.js";
 import * as food from "../foodServer.js";
 import { openPage } from "../pages.js";
+import { watchAvailable, watchOn, turnWatchOn, turnWatchOff } from "../watch.js";
 
 
 export function applyTheme() {
@@ -459,7 +460,17 @@ export function openSettings() {
           h("span", { class: "stg-chevron" }, icon("chevronRight", 18))
         ),
         () => openBodyweightSheet(() => renderContent())
-      )
+      ),
+      watchAvailable() ? row(
+        t("watch.title"),
+        t("watch.sub"),
+        iosSwitch(watchOn(), async checked => {
+          if (!checked) return turnWatchOff();
+          const on = await turnWatchOn();
+          toast(t(on ? "watch.on" : "watch.denied"));
+          if (!on) renderContent();
+        })
+      ) : null
     );
 
     /* Category 4: ДАННЫЕ */

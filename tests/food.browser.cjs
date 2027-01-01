@@ -916,13 +916,13 @@ async function week(browser) {
     ...Object.fromEntries([[0, 1800, 100], [1, 2200, 120], [3, 2600, 80]].map(a => [meta + "food-w" + a[0], meal(...a)])),
     [meta + "foodGoals"]: { id: "foodGoals", kcal: 2100, p: 110 },
     [meta + "bodyweight"]: { id: "bodyweight", items: [{ t: at(-3), weight: 81 }, { t: at(2), weight: 80.2 }] },
-    [root + `users/${me}/sessions/s1`]: { id: "s1", status: "done", startedAt: at(1), durationMin: 65 },
+    [root + `users/${me}/sessions/s1`]: { id: "s1", status: "done", startedAt: at(1), durationMin: 65, programName: "День 1", watch: { kcal: 412, hr: 120, max: 150 } },
     [root + `users/${me}/sessions/s2`]: { id: "s2", status: "done", startedAt: at(3), durationMin: 55 },
     [root + `users/${me}/sessions/s3`]: { id: "s3", status: "active", startedAt: at(3) } } });
   await week.button("Итоги недели").tap();
   await week.button("Предыдущая неделя").tap();
   assert.deepEqual(await week.page.locator(".fd-fact strong").allTextContents(), ["2200 ккал", "100 г", "80,2 кг", "2"]);
-  assert.deepEqual(await week.page.locator(".fd-fact small:last-child").allTextContents(), ["цель 2100 ккал", "цель 110 г", "−0,8 кг за неделю", "2 ч"]);
+  assert.deepEqual(await week.page.locator(".fd-fact small:last-child").allTextContents(), ["цель 2100 ккал", "цель 110 г", "−0,8 кг за неделю", "2 ч, сожжено 412 ккал"]);
   await week.shot("week");
   for (const width of [320, 1280]) { await week.page.setViewportSize({ width, height: 700 }); await week.noOverflow("week " + width); await week.shot("week-" + width); }
   await week.page.setViewportSize({ width: 390, height: 844 });
@@ -931,6 +931,13 @@ async function week(browser) {
   await week.page.locator(".fd-week-day").nth(1).tap();
   await week.sheetsClosed();
   assert.equal(await week.page.locator(".fd-kcal strong").textContent(), "2200");
+  // Сожжённое видно рядом с едой, но норму не меняет.
+  assert.equal((await week.page.locator(".fd-burned").innerText()).replace(/\s+/g, " ").trim(), "Сожжено на тренировке День 1, 1 ч 5 мин 412 ккал");
+  assert.equal(await week.page.locator(".fd-kcal span").textContent(), "из 2100 ккал");
+  await week.shot("day-burned");
+  await week.noOverflow("day with a workout");
+  await week.button("Предыдущий день").tap();
+  assert.equal(await week.page.locator(".fd-burned").count(), 0);
 
   // Ярлык PWA: одна большая кнопка. Ярлык APK: снимок уже сделан.
   await week.page.goto("https://fitness.invalid/food.html?shoot");

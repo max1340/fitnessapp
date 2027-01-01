@@ -28,6 +28,11 @@ const RU = {
   avgTime: m => `В среднем ${m} мин на тренировку`,
   tick: m => (m >= 60 ? `Одно деление — ${m / 60} ${ru(m / 60, "час", "часа", "часов")}` : `Одно деление — ${m} минут`),
 
+  caloriesTitle: "Сожжено на тренировках",
+  kcalWord: "ккал",
+  avgCalories: n => `В среднем ${fmtInt(n, "ru")}\u00a0ккал за тренировку`,
+  caloriesFrom: (n, all) => (n === all ? "По данным часов" : `По данным часов: ${n} из ${all} тренировок`),
+
   weightTitle: "Вы подняли",
   tonsWord: n => (Number.isInteger(n) ? ru(n, "тонна", "тонны", "тонн") : "тонны"),
   kgWord: "кг",
@@ -102,6 +107,11 @@ const EN = {
   minutesWord: n => en(n, "minute", "minutes"),
   avgTime: m => `${m} min per workout on average`,
   tick: m => (m >= 60 ? `One tick is ${m / 60} ${en(m / 60, "hour", "hours")}` : `One tick is ${m} minutes`),
+
+  caloriesTitle: "Burned in workouts",
+  kcalWord: "kcal",
+  avgCalories: n => `${fmtInt(n, "en")} kcal per workout on average`,
+  caloriesFrom: (n, all) => (n === all ? "Measured by your watch" : `Measured by your watch: ${n} of ${all} workouts`),
 
   weightTitle: "You lifted",
   tonsWord: n => (n === 1 ? "tonne" : "tonnes"),

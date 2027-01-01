@@ -30,7 +30,7 @@ async function review() {
       const items = Object.values(exercises).map(ex=>({exerciseId:ex.id,name:ex.name,sets:3,targetReps:"8–12",restSec:120}));
       const program = {id:"p1",name:"Грудь, спина и бицепс",items};
       const entries = items.map(it=>({...it,exerciseName:it.name,sets:[{done:true,reps:10,weight:70}],unit:"kg"}));
-      const sessions = Object.fromEntries(Array.from({length:8},(_,i)=>["s"+i,{id:"s"+i,programId:"p1",programName:program.name,entries,startedAt:Date.now()-i*86400000,durationMin:60,status:"done"}]));
+      const sessions = Object.fromEntries(Array.from({length:8},(_,i)=>["s"+i,{id:"s"+i,programId:"p1",programName:program.name,entries,startedAt:Date.now()-i*86400000,durationMin:60,status:"done",...(i%2?{}:{watch:{kcal:412+i,hr:120,max:150}})}]));
       window.seed={programs:{p1:program},sessions,exercises,meta:{settings:{id:"settings",lang:"ru",theme:"light"}}};
       window.remote = new Map(Object.values(window.seed.sessions).map(s=>["fitnessApp/users/tester1/sessions/"+s.id,s]));
     });

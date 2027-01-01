@@ -7,6 +7,7 @@ import { homeRecapCard } from "./recap.js";
 import { startRest, stopRest, pauseRest, resumeRest } from "../timer.js";
 import { renderBodyMap } from "../bodyMap.js";
 import { renderShareCards } from "./workoutShare.js";
+import { watchOf } from "../watchData.js";
 import { canShareFiles, saveFile, shareFiles } from "../files.js";
 import { t, isEn } from "../i18n.js";
 import { isStandalone, promptPwaInstall, renderSlimInstallBanner } from "../pwa.js";
@@ -290,6 +291,13 @@ export function openSessionShare(session) {
   openShareCard(session, meta);
 }
 
+/** Строка «калории и пульс» под цифрами тренировки; null — данных с часов нет. */
+export function watchFigures(session) {
+  const data = watchOf(session), shown = ["kcal", "hr", "max"].filter(k => data[k]);
+  return shown.length ? h("div", { class: "pg-tri watch-figures" }, shown.map(k =>
+    h("div", {}, h("strong", {}, String(data[k])), h("small", {}, t("watch." + k))))) : null;
+}
+
 export function showSummary(session, { onUndo } = {}) {
   const { stats, base, li, cmp, hasPrevious, prItems, mapItems } = computeSummaryMeta(session);
 
@@ -342,7 +350,8 @@ export function showSummary(session, { onUndo } = {}) {
         figure(String(session.durationMin ?? "—"), t("history.figMinutes", { n: session.durationMin ?? 0 })),
         figure(String(completedSets), t("progress.figSets", { n: completedSets })),
         figure(stats.bestE1rm ? formatNum(fromKg(stats.bestE1rm, unit), 1) : "—", t("workout.sumE1rmLabel", { u })),
-        figure(li ? formatNum(li.li, 1) : "—", t(base && base.id === session.id ? "workout.sumLiBase" : "workout.sumLiLabel")))),
+        figure(li ? formatNum(li.li, 1) : "—", t(base && base.id === session.id ? "workout.sumLiBase" : "workout.sumLiLabel"))),
+      watchFigures(session)),
     prItems.length ? [heading(t("workout.sumRecords")), h("div", { class: "pg-list" }, prItems.map(p =>
       h("div", { class: "pg-row" }, h("span", { class: "pr-badge" }, "PR"),
         h("span", { class: "pg-main" }, h("strong", {}, p.name), h("small", {}, p.text)))))] : null,

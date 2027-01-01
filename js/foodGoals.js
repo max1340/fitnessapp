@@ -75,7 +75,7 @@ export function openGoalSheet({ goals, planOf, kg, fresh, advise, save, onClose 
     result.classList.remove("fd-error");
     clear(result).append(...(next.kcal ? [h("strong", {}, String(next.kcal)), h("span", {}, S.kcalPerDay)] : [h("p", {}, missing())]),
       ...(next.kcal && change !== null ? [h("p", {}, S.forecast[aimOf(p, next.kcal)](fmtWeight(Math.abs(change))))] : []),
-      ...(p.use ? [h("p", { class: "fd-note" }, p.rough ? S.planRough[p.rough](p.use, p.training) : S.planUse(p.use))] : []));
+      ...(p.use ? [h("p", { class: "fd-note" }, p.rough ? S.planRough[p.rough](p.use, p.training, p.watch) : S.planUse(p.use))] : []));
   }
 
   const sh = pageSheet(h("form", { class: "stack fd-form", onsubmit: e => {

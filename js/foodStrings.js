@@ -18,6 +18,7 @@ const RU = {
   accessUnknown: "Не удалось проверить доступ. Проверьте интернет и попробуйте ещё раз.",
   askAccess: "Попросить доступ", accessAsked: "Запрос отправлен. Как только доступ откроют, всё заработает само.",
   accessFail: "Запрос не отправился. Проверьте интернет и попробуйте ещё раз.",
+  burned: n => (n === 1 ? "Сожжено на тренировке" : "Сожжено на тренировках"), burnedNote: "Цель уже учитывает тренировки.", burnedWeek: kcal => `сожжено ${kcal} ккал`,
   empty: "За этот день записей нет", emptyHint: "Сфотографируйте еду, и здесь появятся калории.",
   frequent: "Частые блюда", repeatLabel: (title, kcal) => `Записать ещё раз: ${title}, ${kcal} ккал`, repeated: (title, kcal) => `Записано: ${title}, ${kcal} ккал`,
   jobRunning: "Считаю…", jobNoKey: "Нужен ключ", jobWaits: "Посчитаю, когда появится связь", jobFailed: "Не получилось посчитать", jobNotFood: "Не видно еды",
@@ -49,7 +50,7 @@ const RU = {
   planUse: kcal => `Вы тратите около ${kcal} ккал в день.`,
   planRough: {
     middle: kcal => `Беру средний расход, ${kcal} ккал в день. Укажите ниже, как проходит ваш день, и расчёт станет точнее.`,
-    day: (kcal, training) => `По грубой оценке вы тратите ${kcal} ккал в день${training ? `, из них ${training} на тренировки` : ""}. Через 2–3 недели записей еды и веса она станет точнее.`,
+    day: (kcal, training, watch) => `По грубой оценке вы тратите ${kcal} ккал в день${training ? `, из них ${training} на тренировки${watch ? " по данным часов" : ""}` : ""}. Через 2–3 недели записей еды и веса она станет точнее.`,
     ai: kcal => `По оценке ИИ вы тратите ${kcal} ккал в день. Через 2–3 недели записей еды и веса она станет точнее.`
   },
   aboutTitle: "О вас", day: "Обычный день", dayHint: "Тренировки посчитаю отдельно", days: { sit: "Сижу", walk: "На ногах", work: "Тяжёлый труд" }, sex: "Пол", sexes: { m: "Мужской", f: "Женский" }, height: "Рост", cm: "см", age: "Возраст", years: n => plural(n, "год", "года", "лет"),
@@ -138,6 +139,7 @@ const EN = {
   accessUnknown: "Your access could not be checked. Check your connection and try again.",
   askAccess: "Ask for access", accessAsked: "Request sent. Everything starts working as soon as you are let in.",
   accessFail: "The request was not sent. Check your connection and try again.",
+  burned: n => (n === 1 ? "Burned in the workout" : "Burned in workouts"), burnedNote: "Your goal already includes workouts.", burnedWeek: kcal => `${kcal} kcal burned`,
   empty: "Nothing logged for this day", emptyHint: "Take a photo of your food to see its calories here.",
   frequent: "Frequent dishes", repeatLabel: (title, kcal) => `Log again: ${title}, ${kcal} kcal`, repeated: (title, kcal) => `Logged: ${title}, ${kcal} kcal`,
   jobRunning: "Counting…", jobNoKey: "Needs a key", jobWaits: "Will be counted once you are online", jobFailed: "Could not be counted", jobNotFood: "No food visible",
@@ -169,7 +171,7 @@ const EN = {
   planUse: kcal => `You use about ${kcal} kcal a day.`,
   planRough: {
     middle: kcal => `This assumes an average use of ${kcal} kcal a day. Say below what your day is like to make it more precise.`,
-    day: (kcal, training) => `At a rough guess you use ${kcal} kcal a day${training ? `, ${training} of them in workouts` : ""}. After 2–3 weeks of logged food and weight it becomes more precise.`,
+    day: (kcal, training, watch) => `At a rough guess you use ${kcal} kcal a day${training ? `, ${training} of them in workouts${watch ? " by your watch" : ""}` : ""}. After 2–3 weeks of logged food and weight it becomes more precise.`,
     ai: kcal => `The AI estimates that you use ${kcal} kcal a day. After 2–3 weeks of logged food and weight it becomes more precise.`
   },
   aboutTitle: "About you", day: "Usual day", dayHint: "Workouts are counted separately", days: { sit: "Sitting", walk: "On my feet", work: "Heavy work" }, sex: "Sex", sexes: { m: "Male", f: "Female" }, height: "Height", cm: "cm", age: "Age", years: n => (n === 1 ? "year" : "years"),

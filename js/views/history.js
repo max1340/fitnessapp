@@ -5,7 +5,8 @@ import { editHistory } from "./recovery.js";
 import { sessionStats, fromKg } from "../metrics.js";
 import { entryCard } from "./entryCard.js";
 import { pickExercise } from "./exercises.js";
-import { buildEntry, showSummary, openSessionShare } from "./workout.js";
+import { buildEntry, showSummary, openSessionShare, watchFigures } from "./workout.js";
+import { watchOf } from "../watchData.js";
 import { availableRecapYears, recapCard } from "./recap.js";
 import { recapSeason } from "../recap.js";
 import { t, isEn } from "../i18n.js";
@@ -100,7 +101,7 @@ function openEditor(original) {
     totals.replaceChildren(h("div", { class: "pg-tri pg-tri-flat" },
       figure(min > 0 ? String(Math.round(min)) : "—", t("history.figMinutes", { n: Math.round(min || 0) })),
       figure(String(sets), t("progress.figSets", { n: sets })),
-      figure(volume(s), t("history.figVolume", { u }))));
+      figure(volume(s), t("history.figVolume", { u }))), watchFigures(s) || "");
   };
   const changed = () => { dirty = true; paintTotals(); };
   const when = h("input", { type: "datetime-local", value: toLocalInput(s.startedAt), "aria-label": t("history.startAria") });
@@ -124,6 +125,10 @@ function openEditor(original) {
     const d = parseNum(dur.value);
     s.durationMin = d !== null && d > 0 ? Math.round(d) : null;
     s.finishedAt = s.durationMin ? s.startedAt + s.durationMin * 60000 : s.finishedAt;
+    // Данные часов взяты за прежнее время. Поле даты без секунд, поэтому сдвиг меньше минуты — не правка.
+    const moved = Math.abs(s.startedAt - original.startedAt) >= 60000 || s.durationMin !== (original.durationMin ?? null);
+    if (moved) delete s.watch;
+    else if (original.watch) s.watch = original.watch;
   };
   const save = async () => {
     applyHeaderFields();
@@ -185,7 +190,7 @@ function sessionRow(s) {
       h("span", { class: "hist-date" }, h("strong", {}, String(d.getDate())), h("small", {}, intl({ weekday: "short" }).format(d))),
       h("span", { class: "pg-main" },
         h("strong", {}, s.programName),
-        h("small", {}, [s.durationMin ? `${s.durationMin} ${t("workout.minUnit")}` : "", t("common.setsCount", { n: doneSets(s) })].filter(Boolean).join(" · "))),
+        h("small", {}, [s.durationMin ? `${s.durationMin} ${t("workout.minUnit")}` : "", t("common.setsCount", { n: doneSets(s) }), watchOf(s).kcal ? `${watchOf(s).kcal} ${t("watch.kcal")}` : ""].filter(Boolean).join(" · "))),
       h("span", { class: "pg-val" }, volume(s), h("small", {}, unitLabel(userUnit())))),
     iconBtn("more", `${t("common.actions")}: ${s.programName}, ${fmtDate(s.startedAt)}`, () => openSessionMenu(s), "pg-dots"));
 }

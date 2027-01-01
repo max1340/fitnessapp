@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     private static final int GALLERY = 1, CAMERA = 2, SNAP_CAMERA = 3;
 
     private WebView webView;
+    private HealthBridge health;
     private ValueCallback<Uri[]> fileCallback; // the page waits for this answer: without it the next tap is ignored
     private volatile boolean photoWaiting; // read on WebView's network thread
 
@@ -113,6 +114,8 @@ public class MainActivity extends Activity {
 
         webView.addJavascriptInterface(new FileBridge(this), FileBridge.NAME);
         webView.addJavascriptInterface(new RestBridge(this), RestBridge.NAME);
+        health = new HealthBridge(this, webView, HOST);
+        webView.addJavascriptInterface(health, HealthBridge.NAME);
         setContentView(webView);
 
         if (savedInstanceState != null) {
@@ -137,6 +140,7 @@ public class MainActivity extends Activity {
             case FOOD: return "/food.html";
             case START: return "/#/start";
             case WEIGHT: return "/#/weight";
+            case Intent.ACTION_VIEW_PERMISSION_USAGE: return "/#/settings"; // "why does the app need this" in Health Connect
             default: return "";
         }
     }
@@ -201,6 +205,12 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == HealthBridge.PERMISSION) health.answered();
+    }
+
     private void answerFileChooser(Uri[] files) {
         if (fileCallback == null) return;
         ValueCallback<Uri[]> callback = fileCallback;
@@ -219,6 +229,12 @@ public class MainActivity extends Activity {
     protected void onStop() {
         RestAlarm.appVisible = false;
         super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        health.close();
+        super.onDestroy();
     }
 
     @Override

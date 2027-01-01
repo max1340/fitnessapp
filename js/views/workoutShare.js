@@ -4,6 +4,7 @@ import { fromKg, isCounted, formatNum } from "../metrics.js";
 import { fmtDate, fmtNum } from "../ui.js";
 import { BUILTIN_EXERCISES, isEn, localizeExerciseName, localizeProgramName, plural, t, tMuscle } from "../i18n.js";
 import { LEG_ZONES, mapMuscleToZones, ZONES } from "../bodyMap.js";
+import { watchOf } from "../watchData.js";
 
 const WIDTH = 440;
 const PNG_WIDTH = 1080;
@@ -130,7 +131,7 @@ function muscleIcon(ctx, muscle, x, y, colors, height) {
 
 function drawPage(blocks, layout, info, part, first) {
   const { square, story, size, top, head, statsH, columnsH, space, pixels } = layout;
-  const { colors, count, pages, title, author, date, volume, minutes, sets } = info;
+  const { colors, count, pages, title, author, date, volume, minutes, sets, kcal } = info;
   const { bg, fg, mut, line, tile } = colors;
   const canvas = document.createElement("canvas");
   canvas.className = "share-canvas";
@@ -187,7 +188,12 @@ function drawPage(blocks, layout, info, part, first) {
   const mins = minutes % 60;
   const time = minutes ? (hours ? hours + tr(" ч", " h") : "") +
     (mins ? (hours ? " " : "") + mins + tr(" мин", " min") : "") : "—";
-  const metrics = [
+  const metrics = kcal ? [
+    [36, t("workout.sumVolume"), volume, 103],
+    [168, t("workout.sumTime"), time, 90],
+    [287, setsLabel, String(sets), 32],
+    [342, t("workout.sumKcal"), `${kcal} ${t("watch.kcal")}`, 70]
+  ] : [
     [36, t("workout.sumVolume"), volume, 123],
     [188, t("workout.sumTime"), time, 123],
     [337, setsLabel, String(sets), 70]
@@ -206,7 +212,7 @@ function drawPage(blocks, layout, info, part, first) {
       text(token, left, y + statsH / 2 + (square ? 17 : 20), sizes[i] * factor, sizes[i] === 14 ? 500 : 700);
       left += widths[i] * factor;
     });
-    if (x !== 36) rect(x - 19, y + statsH * .24, 1, statsH * .52, 0, line);
+    if (x !== 36) rect(x - (kcal ? 14 : 19), y + statsH * .24, 1, statsH * .52, 0, line);
   }
   y += statsH;
   const n = blocks.reduce((sum, b) => sum + b.rows.length, 0);
@@ -220,7 +226,7 @@ function drawPage(blocks, layout, info, part, first) {
   y += columnsH;
   const used = blocks.reduce((sum, b) => sum + b.height, 0);
   const extra = Math.min(story ? 23 : 17, (space - used) / (n + blocks.length));
-  const description = [title, range];
+  const description = [title, kcal ? `${kcal} ${t("watch.kcal")}` : "", range].filter(Boolean);
   for (const block of blocks) {
     description.push(block.muscle);
     rect(22, y, 396, 1, 0, line);
@@ -284,7 +290,7 @@ export function renderShareCards(session, { stats, prItems = [] }, theme, ratio)
       : { bg: "#111113", fg: "#F4F4F6", mut: "#A1A1A6", line: "#2A2A2E", tile: "#202023", dim: "#535357" },
     count: rows.length, pages: pages.length, author: state.user?.displayName, date: fmtDate(session.startedAt),
     title: localizeProgramName(session.programName, session.programId) || t("workout.freeWorkout"),
-    volume: volume + " " + unitLabel(unit), sets: rows.reduce((sum, r) => sum + r.sets, 0),
+    volume: volume + " " + unitLabel(unit), sets: rows.reduce((sum, r) => sum + r.sets, 0), kcal: watchOf(session).kcal,
     minutes: Math.round(session.durationMin || Math.max(0, (session.finishedAt - session.startedAt) / 60000)) || 0
   };
   let first = 1;

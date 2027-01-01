@@ -1,6 +1,8 @@
 // Расчёты страницы «Еда» без DOM и сети.
 // Приём пищи — документ meta/food-<id>: правила базы разрешают любые документы в meta, а основное
 // приложение незнакомые документы там не читает.
+import { watchTotals } from "./watchData.js";
+
 export const FOOD_PREFIX = "food-";
 export const GOALS_ID = "foodGoals";
 export const NUTRIENTS = ["kcal", "p", "f", "c"];
@@ -108,6 +110,6 @@ export function weekStats({ meals, weights = [], sessions = [] }, start, now) {
   return {
     days, full: full.length, kcal: mean("kcal"), p: mean("p"),
     weight: last ? { kg: last.weight, change: first !== last ? last.weight - first.weight : null } : null,
-    workouts: workouts.length, minutes: Math.round(workouts.reduce((sum, s) => sum + (Number(s.durationMin) || 0), 0))
+    workouts: workouts.length, burned: watchTotals(workouts).kcal, minutes: Math.round(workouts.reduce((sum, s) => sum + (Number(s.durationMin) || 0), 0))
   };
 }

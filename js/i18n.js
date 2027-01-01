@@ -810,7 +810,7 @@ const DICT = {
     "settings.importError": "Ошибка импорта: {msg}",
     "settings.importInvalid": "Это не файл резервной копии приложения",
 
-    "csv.headers": ["Дата", "Время", "Программа", "Длительность (мин)", "Свой вес (кг)", "№", "Мышца", "Упражнение", "Сет №", "Тип сета", "Вес", "Ед.", "Повторы", "Заметка"],
+    "csv.headers": ["Дата", "Время", "Программа", "Длительность (мин)", "Свой вес (кг)", "№", "Мышца", "Упражнение", "Сет №", "Тип сета", "Вес", "Ед.", "Повторы", "Заметка", "Калории (ккал)", "Средний пульс", "Макс. пульс"],
     "csv.warmup": "Разминочный",
     "csv.working": "Рабочий",
 
@@ -1583,7 +1583,7 @@ const DICT = {
     "settings.importError": "Import error: {msg}",
     "settings.importInvalid": "This is not a valid backup file for this app",
 
-    "csv.headers": ["Date", "Time", "Program", "Duration (min)", "Bodyweight (kg)", "#", "Muscle", "Exercise", "Set #", "Set Type", "Weight", "Unit", "Reps", "Note"],
+    "csv.headers": ["Date", "Time", "Program", "Duration (min)", "Bodyweight (kg)", "#", "Muscle", "Exercise", "Set #", "Set Type", "Weight", "Unit", "Reps", "Note", "Calories (kcal)", "Average pulse", "Max pulse"],
     "csv.warmup": "Warmup",
     "csv.working": "Working",
 
@@ -1878,6 +1878,19 @@ const FALLBACKS = {
   "history.figMinutes": { ru: ({ n }) => plural(Number(n), "минута", "минуты", "минут"), en: ({ n }) => Number(n) === 1 ? "minute" : "minutes" },
   "history.figVolume": { ru: "{u} объём", en: "{u} volume" },
   "history.durLabel": { ru: "Длительность, мин", en: "Duration, min" },
+  "watch.kcal": { ru: "ккал", en: "kcal" },
+  "watch.hr": { ru: "средний пульс", en: "average pulse" },
+  "watch.max": { ru: "макс. пульс", en: "max pulse" },
+  "progress.watch": { ru: "Калории и пульс", en: "Calories and pulse" },
+  "progress.watchMean": { ru: "в среднем {n} за тренировку", en: "{n} per workout on average" },
+  "progress.watchPulse": { ru: "средний пульс {n}", en: "average pulse {n}" },
+  "progress.watchPart": { ru: "данные часов есть у {n} из {all} тренировок", en: "watch data for {n} of {all} workouts" },
+  "progress.watchPerWorkout": { ru: "ккал за тренировку", en: "kcal per workout" },
+  "workout.sumKcal": { ru: "Калории", en: "Calories" },
+  "watch.title": { ru: "Данные с часов", en: "Data from your watch" },
+  "watch.sub": { ru: "Калории и пульс тренировок из Health Connect. Сохраняются в истории вашего аккаунта.", en: "Calories and pulse of workouts from Health Connect. Saved to your account's history." },
+  "watch.on": { ru: "Готово. Данные появятся в истории, когда приложение часов их передаст.", en: "Done. The data appears in History once your watch app has sent it." },
+  "watch.denied": { ru: "Нет доступа. Разрешите его в настройках Android: Health Connect, «Разрешения приложений».", en: "No access. Allow it in Android settings: Health Connect, App permissions." },
   "workout.sumSetsLabel": { ru: "сетов", en: "sets" },
   "workout.sumE1rmLabel": { ru: "лучший максимум, {u}", en: "best est. max, {u}" },
   "workout.sumLiLabel": { ru: "индекс нагрузки", en: "load index" },

@@ -1,6 +1,7 @@
 // «Итоги года»: чистые расчёты по записанным тренировкам, без DOM и без встроенного каталога упражнений.
 import { isCounted, entryVolume, entryE1rm, personalRecords, usableDuration, byStart, toKg } from "./metrics.js";
 import { tMuscle } from "./i18n.js";
+import { watchTotals } from "./watchData.js";
 
 export const MIN_WORKOUTS = 3;
 const GROWTH_MIN_POINTS = 4, GROWTH_MIN_DAYS = 42, GROWTH_MIN_KG = 1;
@@ -179,6 +180,7 @@ export function computeRecap(state, year) {
     .map(x => ({ name: x.name, ...x.record }))
     .sort((a, b) => b.weightKg - a.weightKg || b.reps - a.reps || a.t - b.t)[0] || null;
 
+  const burned = watchTotals(sessions);
   const streak = longestStreak(weekSet, year);
   const maxIndex = arr => arr.indexOf(Math.max(...arr));
   const clock = { weekday: maxIndex(weekdays), hour: maxIndex(hours), heat };
@@ -191,6 +193,7 @@ export function computeRecap(state, year) {
     bestMonth: months.lastIndexOf(Math.max(...months)),
     time: timed ? { totalMin, avgMin: Math.round(totalMin / timed), sessions: timed } : null,
     tonnage: volume > 0 ? { kg: volume, comparison: comparisonFor(volume) } : null,
+    calories: burned.count >= MIN_WORKOUTS ? { kcal: burned.kcal, mean: burned.mean, sessions: burned.count } : null,
     main, growth, record,
     muscles: muscleStats(list, state.exercises || []),
     clock,

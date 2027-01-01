@@ -13,6 +13,7 @@ import * as settingsView from "./views/settings.js";
 import { openAuthScreen } from "./views/auth.js";
 import { initPwa } from "./pwa.js";
 import { watchUpdates } from "./updates.js";
+import { syncWatch } from "./watch.js";
 import * as workout from "./views/workout.js";
 import * as programs from "./views/programs.js";
 import * as exercises from "./views/exercises.js";
@@ -586,6 +587,7 @@ async function boot() {
   if (!known) followAuth();
   // Страницы, которые скорее всего откроют, готовим заранее: тогда они появляются в то же касание.
   setTimeout(() => {
+    syncWatch();
     if (state.user && food.foodOpen()) PAGES.food.load().catch(() => {});
     if (food.access.admin) PAGES.admin.load().catch(() => {});
   }, 1200);

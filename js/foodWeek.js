@@ -45,7 +45,7 @@ export function openWeek(data, openDay, advise) {
         fact(S.meanProtein, week.p === null ? "–" : `${week.p} ${S.g}`, goals.p ? S.goalNote(`${fmtNum(goals.p)} ${S.g}`) : ""),
         fact(S.weightLabel, weight ? fmtWeight(weight.kg) : "–",
           change === null ? "" : Math.abs(change) < 0.05 ? S.weightSame : S.weightChange(`${change > 0 ? "+" : "−"}${fmtWeight(Math.abs(change))}`)),
-        fact(S.workouts, String(week.workouts), week.minutes ? S.minutes(week.minutes) : "")),
+        fact(S.workouts, String(week.workouts), [week.minutes ? S.minutes(week.minutes) : "", week.burned ? S.burnedWeek(week.burned) : ""].filter(Boolean).join(", "))),
       h("p", { class: "fd-note" }, S.weekNote),
       ...(advise ? [h("button", { class: "btn", type: "button", onclick: advise }, S.adviceWeek)] : []));
   }

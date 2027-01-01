@@ -2,6 +2,7 @@
 // Сначала примерно, по росту, возрасту, весу, обычному дню и тренировкам; потом на самом деле, по записям: если вес стоит,
 // съеденное равно расходу, если меняется, разница видна по килограммам.
 import { NUTRIENTS, addDays, totals } from "./food.js";
+import { watchOf } from "./watchData.js";
 
 const DAY = 864e5, KCAL_IN_KG = 7700;
 const WINDOW = 35; // смотрим не дальше пяти недель: расход со временем меняется
@@ -42,24 +43,29 @@ export const isAdult = (born, now) => ageOf(born, now) >= 18 && ageOf(born, now)
 /** Вес уже ниже нормы (индекс массы тела меньше 18,5): худеть не предлагаем. */
 export const isLight = (height, kg) => isHeight(height) && kg > 0 && kg / (height / 100) ** 2 < 18.5;
 
-/** Сколько минут в день человек тренируется в среднем за четыре недели. Начал недавно — делим на прошедшие дни, но не меньше чем на две недели. */
-export function trainingMinutes(sessions, now) {
+/**
+ * Сколько ккал в день уходит на тренировки в среднем за четыре недели. Начал недавно — делим на прошедшие дни, но не меньше чем
+ * на две недели. Измерили часы — берём их число, остальное считаем по времени и весу. → { kcal, watch }: watch — часы что-то измерили.
+ */
+export function trainingUse(sessions, kg, now) {
   const done = sessions.filter(s => s?.status === "done" && s.startedAt <= now);
   const first = done.reduce((t, s) => Math.min(t, s.startedAt), now), days = Math.min(28, Math.max(14, (now - first) / DAY));
-  return done.filter(s => s.startedAt > now - days * DAY - 1)
-    .reduce((sum, { durationMin: m }) => sum + (m > 0 && m <= LONGEST ? Number(m) : USUAL), 0) / days;
+  const recent = done.filter(s => s.startedAt > now - days * DAY - 1);
+  const byTime = ({ durationMin: m }) => kg * TRAINING * (m > 0 && m <= LONGEST ? Number(m) : USUAL) / 60;
+  return { kcal: recent.reduce((sum, s) => sum + (watchOf(s).kcal || byTime(s)), 0) / days, watch: recent.some(s => watchOf(s).kcal) };
 }
 
 /**
  * Примерный расход, пока записей мало: формула Миффлина — Сан-Жеора и то, как проходит день. Чего-то не хватает — {}.
- * rest — расход в покое, training — сколько из use уходит на тренировки, rough — на чём держится оценка: "ai" | "day" | "middle".
+ * workouts — итог trainingUse. rest — расход в покое, training — сколько из use уходит на тренировки, watch — есть ли в нём данные часов,
+ * rough — на чём держится оценка: "ai" | "day" | "middle".
  */
-export function roughUse({ sex, height, born, day, factor }, kg, now, minutes = 0) {
+export function roughUse({ sex, height, born, day, factor }, kg, now, workouts = { kcal: 0, watch: false }) {
   if (!SEXES.includes(sex) || !isHeight(height) || !isAdult(born, now) || !(kg > 0)) return {};
   const rest = 10 * kg + 6.25 * height - 5 * ageOf(born, now) + (sex === "m" ? 5 : -161);
-  const training = factor || !DAYS[day] ? 0 : kg * TRAINING * minutes / 60;
+  const training = factor || !DAYS[day] ? 0 : workouts.kcal;
   const use = Math.max(LOWEST, round50(Math.min(rest * (factor || DAYS[day] || MIDDLE) + training, rest * MOST)));
-  return { use, kg, rest, training: Math.round(training / 10) * 10, rough: factor ? "ai" : DAYS[day] ? "day" : "middle" };
+  return { use, kg, rest, training: Math.round(training / 10) * 10, watch: training > 0 && workouts.watch, rough: factor ? "ai" : DAYS[day] ? "day" : "middle" };
 }
 
 /** Оценка ИИ → factor. Ответ за пределами возможного не берём: 0. */

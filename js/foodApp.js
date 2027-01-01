@@ -14,10 +14,11 @@ import { keyActions, onSettingsChange, openAiSettings } from "./foodSettings.js"
 import { openMeal } from "./foodMeal.js";
 import { group, macroGrid, numberRow, pageSheet, row } from "./foodList.js";
 import { openWeek } from "./foodWeek.js";
-import { ageOf, aimKcal, aimOf, energyUse, planNews, readGoals, roughUse, trainingMinutes } from "./foodPlan.js";
+import { ageOf, aimKcal, aimOf, energyUse, planNews, readGoals, roughUse, trainingUse } from "./foodPlan.js";
 import { openGoalSheet } from "./foodGoals.js";
 import { openAdvice } from "./foodAdvice.js";
 import { buildFacts } from "./foodReview.js";
+import { watchOf, watchTotals } from "./watchData.js";
 import { leavePage, openPage } from "./pages.js";
 import { foodStrings } from "./foodStrings.js";
 
@@ -31,7 +32,7 @@ let owner = null;
 let meals = [];
 let goals = readGoals();
 let weights = [];
-let sessions = []; // тренировки: нужны расчёту расхода, грузим при первом обращении к цели или итогам
+let sessions = []; // тренировки: нужны расчёту расхода и строке «Сожжено на тренировке»
 let loaded = false;
 let synced = false; // цели известны точно: ответила база или они есть в копии на устройстве
 let bodyKnown = false; // то же про вес тела
@@ -106,6 +107,16 @@ function summary(sum) {
     sum.kcal || goals.p || goals.f || goals.c ? macroGrid(sum, goals) : null);
 }
 
+/** Сколько сожжено на тренировках этого дня по данным часов. К норме не прибавляем: в подсказанной цели тренировки уже есть. */
+function burnedRow() {
+  const list = sessions.filter(s => s.status === "done" && watchOf(s).kcal && isSameDay(s.startedAt, currentDay())).sort((a, b) => a.startedAt - b.startedAt);
+  if (!list.length) return null;
+  const minutes = Math.round(list.reduce((sum, s) => sum + (Number(s.durationMin) || 0), 0));
+  return group(h("div", { class: "fd-row fd-burned" },
+    h("span", { class: "grow" }, h("span", {}, S.burned(list.length)), h("small", {}, [...list.map(s => s.programName), minutes ? S.minutes(minutes) : ""].filter(Boolean).join(", "))),
+    h("span", { class: "fd-value" }, `${watchTotals(list).kcal} ${S.kcal}`)), { note: goals.aim ? S.burnedNote : null });
+}
+
 const clock = t => new Date(t).toLocaleTimeString(getLang(), { hour: "2-digit", minute: "2-digit" });
 
 function mealRow(meal) {
@@ -154,7 +165,7 @@ function render() {
     view.append(h("section", { class: "pg-card fd-connect" }, h("h3", {}, S.connectTitle),
       h("p", { class: "muted" }, access.admin ? S.connectAdmin : S.connectText), keyActions()));
   }
-  view.append(...[planRow()].filter(Boolean), list.length || jobs.length ? group([...list.map(mealRow), ...jobs.map(jobRow)])
+  view.append(...[burnedRow(), planRow()].filter(Boolean), list.length || jobs.length ? group([...list.map(mealRow), ...jobs.map(jobRow)])
     : h("p", { class: "pg-empty" }, day === null ? S.emptyHint : S.empty));
 }
 
@@ -319,12 +330,18 @@ const lastKg = () => weights.at(-1)?.weight || Number(state.settings.bodyweightK
 
 let sessionsOff = null, goalSheet = null;
 function watchSessions() {
-  sessionsOff ||= watchCollection("sessions", docs => { sessions = docs; goalSheet?.refresh(); }, e => { sessionsOff = null; console.warn("food sessions:", e); });
+  const burned = () => JSON.stringify(sessions.filter(s => watchOf(s).kcal).map(s => [s.status, s.startedAt, s.durationMin, s.programName, s.watch.kcal]));
+  sessionsOff ||= watchCollection("sessions", docs => {
+    const before = burned();
+    sessions = docs;
+    goalSheet?.refresh();
+    if (loaded && burned() !== before) render();
+  }, e => { sessionsOff = null; console.warn("food sessions:", e); });
 }
 
 /** Сколько человек тратит в день: по записям, а пока их мало — примерно (rough). */
 function planOf(who, kg) {
-  const now = Date.now(), known = knownUse(), rough = roughUse(who, kg, now, trainingMinutes(sessions, now));
+  const now = Date.now(), known = knownUse(), rough = roughUse(who, kg, now, trainingUse(sessions, kg, now));
   return known.use ? { ...known, rest: rough.rest } : rough;
 }
 
@@ -415,6 +432,7 @@ let diaryOff = null;
 function start(user) {
   const who = owner = user.uid;
   setTimeout(() => { if (owner === who && !access.known && !foodOpen()) { late = true; render(); } }, 10000);
+  watchSessions();
   watchDiary(startJobs(owner, { done: storeCounted, change: () => { if (loaded) render(); } }));
 }
 
