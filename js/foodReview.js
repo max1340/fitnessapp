@@ -17,7 +17,7 @@ const FORMAT = `{"use": number, "summary": string, "tips": [string]}`;
 
 const systemPrompt = lang => `You check the numbers of a personal food and workout diary and help the person with their goal. You get the app's own figures and the person's records.
 
-- use: how many kcal this person uses a day, averaged over a whole week with its rest days and workouts, rounded to 50. Start from the use at rest and judge the activity from the usual day, the logged workouts and what the person writes. What they write is more reliable than the app's figure. Do not overrate workouts: an hour of strength training adds about 200-400 kcal, so a few hard sessions a week change the daily average little. Workout kcal in the records come from the person's watch: prefer them to this range, but remember that a watch often reads strength training too high. If the app's figure is measured from the records, return it unchanged.
+- use: how many kcal this person uses a day, averaged over a whole week with its rest days and workouts, rounded to 50. Start from the use at rest and judge the activity from the usual day, the logged workouts and what the person writes. What they write is more reliable than the app's figure. Do not overrate workouts: an hour of strength training adds about 200-400 kcal, so a few hard sessions a week change the daily average little. Workout kcal in the records come from the person's watch: prefer them to this range, but remember that a watch often reads strength training too high. If the app's figure is measured from the records or by the person's watch, return it unchanged.
 - summary: one or two short sentences. Say whether the app's figure looks right and what it depends on most, then what the records show about the goal if there are enough of them. Any daily use you name must equal the use field.
 - tips: up to three short, concrete steps for the coming week that follow from these records. Name the day, dish or habit you mean. If there is too little to go on, say what to log. No general advice.
 - Look at averages: water moves the weight by a kilogram from day to day. A day far below the usual is probably not fully logged; treat it so.
@@ -41,7 +41,7 @@ export function cleanFacts(raw) {
     sex: pick(f.sex, { m: 1, f: 1 }), age: Math.round(number(f.age, 120)), height: Math.round(number(f.height, 250)), kg: number(f.kg, 400),
     day: pick(f.day, DAY_TEXT), aim: pick(f.aim, AIM_TEXT),
     goal: Math.round(number(f.goal, 20000)), protein: Math.round(number(f.protein, 2000)),
-    rest: Math.round(number(f.rest, 10000)), use: Math.round(number(f.use, 20000)), measured: f.measured === true,
+    rest: Math.round(number(f.rest, 10000)), use: Math.round(number(f.use, 20000)), measured: f.measured === true, ...(number(f.worn, 1) && { worn: Math.round(number(f.worn, DAYS)) }),
     food: list(f.food, d => ({ date: d.date, kcal: Math.round(number(d.kcal, 40000)), p: Math.round(number(d.p, 2000)) })).filter(d => isDate(d.date)),
     weights: list(f.weights, d => ({ date: d.date, kg: number(d.kg, 400) })).filter(d => isDate(d.date) && d.kg),
     workouts: list(f.workouts, d => ({ date: d.date, minutes: Math.round(number(d.minutes, 600)), name: words(d.name, 60), ...(number(d.kcal, 1) && { kcal: Math.round(number(d.kcal, 10000)) }) })).filter(d => isDate(d.date)),
@@ -58,7 +58,7 @@ export function buildFacts({ person, plan, meals, weights, sessions, note }, now
   const from = addDays(now, -DAYS), recent = t => t > from && t <= now, days = new Map();
   for (const m of meals) if (recent(m.t) && !isSameDay(m.t, now)) days.set(dateOf(m.t), [...(days.get(dateOf(m.t)) || []), ...m.items]);
   return cleanFacts({
-    ...person, today: dateOf(now), kg: plan.kg, rest: plan.rest, use: plan.use, measured: !plan.rough, note,
+    ...person, today: dateOf(now), kg: plan.kg, rest: plan.rest, use: plan.use, measured: !plan.rough, worn: plan.worn, note,
     food: [...days].sort(([a], [b]) => (a < b ? -1 : 1)).map(([date, items]) => ({ date, ...totals(items) })),
     weights: weights.filter(w => recent(w.t)).map(w => ({ date: dateOf(w.t), kg: Math.round(w.weight * 10) / 10 })),
     workouts: sessions.filter(s => s?.status === "done" && recent(s.startedAt)).sort((a, b) => a.startedAt - b.startedAt)
@@ -75,7 +75,7 @@ function describe(f) {
     `Person: ${[{ m: "man", f: "woman" }[f.sex], f.age && `${f.age} years`, f.height && `${f.height} cm`, f.kg && `${Math.round(f.kg * 10) / 10} kg`].filter(Boolean).join(", ")}.`,
     f.day ? `Usual day apart from workouts: ${DAY_TEXT[f.day]}.` : "",
     f.rest ? `Use at rest by formula: ${f.rest} kcal a day.` : "",
-    `The app's figure for daily use: ${f.use} kcal, ${f.measured ? "measured from the food and weight records" : "a rough guess by formula"}.`,
+    `The app's figure for daily use: ${f.use} kcal, ${f.measured ? "measured from the food and weight records" : f.worn ? `measured by the person's watch, average of ${f.worn} whole days with walking and workouts` : "a rough guess by formula"}.`,
     f.goal ? `Goal: ${[f.aim && AIM_TEXT[f.aim], `${f.goal} kcal a day`, f.protein && `${f.protein} g of protein`].filter(Boolean).join(", ")}.` : f.aim ? `Goal: ${AIM_TEXT[f.aim]}.` : "",
     row("Food by day, kcal / g of protein", f.food, d => `${d.date} ${d.kcal} / ${d.p}`),
     row("Weight, kg", f.weights, d => `${d.date} ${d.kg}`),

@@ -1,7 +1,7 @@
 // Калории и пульс с часов: что из записей Health Connect относится к тренировке и как это попадает в историю.
 import "fake-indexeddb/auto";
 import { readFileSync } from "node:fs";
-import { beforeEach, test } from "node:test";
+import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { JSDOM } from "jsdom";
@@ -25,7 +25,7 @@ const history = await import("../js/views/history.js");
 const { openSettings } = await import("../js/views/settings.js");
 const { showSummary } = await import("../js/views/workout.js");
 const progress = await import("../js/views/progress.js");
-const { watchTotals } = await import("../js/watchData.js");
+const watchData = await import("../js/watchData.js"), { watchTotals } = watchData;
 const { computeRecap } = await import("../js/recap.js");
 
 const MIN = 60000, DAY = 1440 * MIN, ZEPP = "zepp", PHONE = "phone", PATH = "fitnessApp/users/tester1/sessions/";
@@ -41,13 +41,18 @@ const rec = (s, from, len, kcal = 0, app = ZEPP) => ({ app, from: s.startedAt + 
 const heart = (s, pairs, app = ZEPP) => ({ app, points: pairs.flatMap(([min, bpm]) => [s.startedAt + min * MIN, bpm]) });
 const full = s => ({ sessions: [rec(s, -5, 70)], total: [rec(s, -5, 70, 412.4)], active: [], heart: [heart(s, [[-3, 60], [10, 100], [30, 120], [50, 141]])] });
 
-let reads, give, allowed, asked;
+let reads, give, allowed, asked, dayReads, giveDay;
 function app(answers = true) {
-  reads = []; asked = 0; allowed = true; give = full;
+  reads = []; asked = 0; allowed = true; give = full; dayReads = []; giveDay = () => ({});
   window.FitnessHealth = {
     available: () => true, granted: () => allowed,
     ask: () => { asked++; allowed = answers; setTimeout(() => window.dispatchEvent(new CustomEvent("fitness-health", { detail: { granted: answers } }))); },
     read: (id, from, to) => {
+      if (new Date(from).setHours(0, 0, 0, 0) === from) { // целый день, а не тренировка
+        dayReads.push(watchData.dayKey(from));
+        setTimeout(() => window.dispatchEvent(new CustomEvent("fitness-health", { detail: { id, ok: true, ...giveDay(from, to) } })));
+        return;
+      }
       const s = store.state.sessions.find(x => x.startedAt > from && x.startedAt < to);
       reads.push(s.id);
       setTimeout(() => window.dispatchEvent(new CustomEvent("fitness-health", { detail: { id, ok: true, ...give(s) } })));
@@ -59,6 +64,10 @@ function setSessions(...list) {
   globalThis.remote = new Map(list.map(s => [PATH + s.id, structuredClone(s)]));
 }
 const saved = id => remote.get(PATH + id).watch;
+
+/** Ждёт, пока закончится чтение дней: оно идёт в фоне после тренировок. */
+async function idle() { for (let n = -1; n !== reads.length + dayReads.length;) { n = reads.length + dayReads.length; await tick(60); } }
+afterEach(idle);
 
 beforeEach(() => {
   localStorage.clear();
@@ -105,6 +114,7 @@ test("nothing is read until the person turns it on", async () => {
   await until(() => saved("a"));
   assert.deepEqual(saved("a"), { kcal: 412, hr: 120, max: 141 });
   assert.equal(store.getSession("a").watch.kcal, 412);
+  await idle();
   watch.turnWatchOff();
   await watch.syncWatch({ now: true });
   assert.deepEqual(reads, ["a"]);
@@ -116,7 +126,7 @@ test("data that comes in parts is completed, old workouts are asked about once",
   await watch.turnWatchOn();
   await until(() => reads.length === 2 && saved("new"));
   assert.deepEqual(saved("new"), { hr: 120, max: 141 });
-  await tick(30);
+  await idle();
   give = s => ({ total: full(s).total, sessions: full(s).sessions });
   await watch.syncWatch({ now: true });
   assert.deepEqual(saved("new"), { hr: 120, max: 141, kcal: 412 });
@@ -152,6 +162,65 @@ test("the switch appears only in the new app and goes back after a refusal", asy
   await until(() => document.getElementById("toast").textContent.includes("Нет доступа"));
   assert.equal(asked, 1);
   assert.equal(find().querySelector("input").checked, false);
+});
+
+/* ---------- Целый день ---------- */
+const HOUR = 60 * MIN, midnight = ago => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ago); return d.getTime(); };
+const win = { from: new Date(2026, 5, 1).getTime(), to: new Date(2026, 5, 2).getTime() };
+const row = (hour, len, kcal, app = ZEPP) => ({ app, from: win.from + hour * HOUR, to: win.from + (hour + len) * HOUR, kcal });
+const worn = (hours, app = ZEPP) => ({ app, points: Array.from({ length: hours }, (_, i) => [win.from + (23 - i) * HOUR + MIN, 70]).flat() });
+
+test("a day: minute, hourly and daily records give the same movement, whatever the app writes", () => {
+  const minutes = Array.from({ length: 600 }, (_, i) => row(8 + i / 60, 1 / 60, 1));
+  const hours = Array.from({ length: 10 }, (_, i) => row(8 + i, 1, 60));
+  for (const active of [minutes, hours, [row(0, 24, 600)], [...minutes, row(0, 24, 600)], [...minutes, ...hours, row(0, 24, 600)]])
+    assert.equal(watch.measureDay({ active, heart: [worn(20)] }, win).a, 600);
+  const withWorkout = { sessions: [row(18, 1, 0)], active: [...hours.slice(0, 9), row(18, 1, 400), row(0, 24, 1100)], heart: [worn(20)] };
+  assert.equal(watch.measureDay(withWorkout, win).a, 1100, "the daily record already holds the workout");
+  assert.deepEqual(watch.measureDay({ total: [row(0, 24, 2400)], heart: [worn(18)] }, win), { t: 2400, m: 1440, h: 18 });
+});
+
+test("a day: workouts alone, another app or nothing are not a whole day", () => {
+  assert.equal(watch.measureDay({ sessions: [row(18, 1, 0)], active: [row(18, 1, 400)], heart: [worn(20)] }, win), null);
+  assert.equal(watch.measureDay({ active: Array.from({ length: 10 }, (_, i) => row(8 + i, 1, 60, PHONE)), heart: [worn(20)] }, win), null);
+  for (const empty of [null, {}, { heart: [{}], active: null }]) assert.equal(watch.measureDay(empty, win), null);
+});
+
+test("a day: use is rest, movement and digestion; a 'total' below rest is movement", () => {
+  const use = (day, rest = 1700) => watchData.dayUse(day, rest);
+  assert.deepEqual(use({ a: 600 }), { use: 2556, move: 600 });
+  assert.deepEqual(use({ t: 2300, m: 1440 }), { use: 2556, move: 600 });
+  assert.deepEqual(use({ t: 600, m: 1440 }), { use: 2556, move: 600 });
+  assert.deepEqual([use({ a: 600 }, 0), use({ t: 2300, m: 1440 }, 0)], [{ use: 0, move: 600 }, { use: 0, move: 0 }]);
+});
+
+test("days are saved, recent ones are read again, old ones once; the average skips today and days without the watch", async () => {
+  setSessions();
+  remote.set("fitnessApp/users/tester1/meta/watchDays", null);
+  const pulse = (from, hours) => [{ app: ZEPP, points: Array.from({ length: hours }, (_, i) => [from + i * HOUR + MIN, 70]).flat() }];
+  let kcal = 500;
+  giveDay = (from, to) => from === midnight(4) ? { active: [{ app: ZEPP, from, to, kcal: 90 }], heart: pulse(from, 3) } : from >= midnight(10) ? { active: [{ app: ZEPP, from, to, kcal }], heart: pulse(from, 20) } : {};
+  await watch.turnWatchOn();
+  const days = () => remote.get("fitnessApp/users/tester1/meta/watchDays")?.days;
+  await until(days);
+  await idle();
+  const yesterday = watchData.dayKey(midnight(1));
+  assert.deepEqual(days()[yesterday], { a: 500, m: 1440, h: 20 });
+  assert.ok(dayReads.length >= 28);
+  store.state.food = [{ id: "foodGoals", sex: "m", height: 178, born: new Date().getFullYear() - 28 }];
+  store.state.bodyweightLog = [{ t: Date.now(), weight: 73 }];
+  assert.deepEqual(watch.spentPerDay(0), { count: 9, use: 2453, move: 500 }); // (1707,5 + 500) / 0,9
+  assert.equal(watch.spentPerDay(midnight(3)).count, 3);
+
+  dayReads = []; kcal = 700;
+  await watch.syncWatch({ now: true });
+  assert.ok(dayReads.length <= 4 && dayReads.includes(yesterday), dayReads.join());
+  assert.equal(days()[yesterday].a, 700);
+  assert.equal(days()[watchData.dayKey(midnight(8))].a, 500);
+  const count = writes.length;
+  await watch.syncWatch({ now: true });
+  assert.equal(writes.length, count, "the same days are not written again");
+  store.state.food = []; store.state.bodyweightLog = [];
 });
 
 test("totals: only what the watch measured is averaged", () => {

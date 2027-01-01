@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { addDays } from "../js/food.js";
+import { dayKey } from "../js/watchData.js";
 import { aimKcal, aimOf, energyUse, isLight, factorOf, planNews, readGoals, roughUse, trainingUse, weeklyChange } from "../js/foodPlan.js";
 
 const now = new Date(2026, 3, 20, 15).getTime(); // в этот отрезок попадает перевод часов
@@ -101,6 +102,21 @@ test("the watch replaces the estimate of a workout, and the goal follows it", ()
   assert.deepEqual([before.watch, after.watch, after.use - before.use], [false, true, 50]); // 70 ккал в день, с округлением до 50
   assert.ok(aimKcal(after, "keep") > aimKcal(before, "keep"));
   assert.equal(roughUse({ ...he, factor: 1.4 }, 80, now, measured).watch, false, "the AI figure already includes workouts");
+});
+
+test("whole days from the watch replace the usual day and the AI figure", () => {
+  const he = { sex: "m", height: 178, born: 1998, day: "sit", factor: 1.4 }, rest = 1707.5;
+  const days = (n, a, h = 20) => Object.fromEntries(range(n, 1).map(ago => [dayKey(day(ago)), { a, m: 1440, h }]));
+  const use = list => { const { use, rough, worn, watch } = roughUse(he, 73, now, undefined, list); return [use, rough, worn, watch]; };
+  assert.deepEqual(use(days(7, 700)), [2700, "watch", 7, true]); // (1707,5 + 700) / 0,9 = 2675
+  assert.equal(use(days(4, 700))[1], "ai", "too few days");
+  assert.equal(use(days(20, 700, 6))[1], "ai", "the watch was mostly off");
+  assert.equal(use({ ...days(4, 700), [dayKey(now)]: { a: 90, m: 900, h: 15 } })[1], "ai", "today is not over");
+  assert.equal(use(days(7, 9000))[0], Math.round(rest * 2.4 / 50) * 50, "never more than people can use");
+  assert.equal(use(days(7, 1))[0], 1900, "a day in bed");
+  const plan = roughUse(he, 73, now, undefined, days(7, 700)), goals = { kcal: 1800, aim: "lose", at: now - 864e5 };
+  assert.equal(planNews(plan, goals, 0, now), "update", "the first result of the watch is offered at once");
+  assert.equal(planNews(plan, goals, now - 864e5, now), null);
 });
 
 test("the direction is read from the calories, and a saved goal is checked", () => {

@@ -14,11 +14,11 @@ import { keyActions, onSettingsChange, openAiSettings } from "./foodSettings.js"
 import { openMeal } from "./foodMeal.js";
 import { group, macroGrid, numberRow, pageSheet, row } from "./foodList.js";
 import { openWeek } from "./foodWeek.js";
-import { ageOf, aimKcal, aimOf, energyUse, planNews, readGoals, roughUse, trainingUse } from "./foodPlan.js";
+import { ageOf, aimKcal, aimOf, energyUse, planNews, readGoals, restUse, roughUse, trainingUse } from "./foodPlan.js";
 import { openGoalSheet } from "./foodGoals.js";
 import { openAdvice } from "./foodAdvice.js";
 import { buildFacts } from "./foodReview.js";
-import { watchOf, watchTotals } from "./watchData.js";
+import { DAYS_ID, dayKey, dayUse, isWhole, readDays, watchOf, watchTotals } from "./watchData.js";
 import { leavePage, openPage } from "./pages.js";
 import { foodStrings } from "./foodStrings.js";
 
@@ -33,6 +33,7 @@ let meals = [];
 let goals = readGoals();
 let weights = [];
 let sessions = []; // тренировки: нужны расчёту расхода и строке «Сожжено на тренировке»
+let watchDays = {}; // расход по дням с часов
 let loaded = false;
 let synced = false; // цели известны точно: ответила база или они есть в копии на устройстве
 let bodyKnown = false; // то же про вес тела
@@ -107,14 +108,25 @@ function summary(sum) {
     sum.kcal || goals.p || goals.f || goals.c ? macroGrid(sum, goals) : null);
 }
 
-/** Сколько сожжено на тренировках этого дня по данным часов. К норме не прибавляем: в подсказанной цели тренировки уже есть. */
-function burnedRow() {
+const round10 = n => Math.round(n / 10) * 10;
+
+/** Расход дня t по часам: { use, move, whole }. whole — день закончился и часы были на руке. */
+function spentOn(t) {
+  const key = dayKey(t), data = watchDays[key];
+  return data ? { ...dayUse(data, restUse(goals, lastKg(), Date.now())), whole: isWhole(key, data, Date.now()) } : { use: 0, move: 0, whole: false };
+}
+
+/** Расход этого дня и его тренировок по данным часов. К норме не прибавляем: в подсказанной цели он уже есть. */
+function burnedRows() {
+  const line = (cls, label, sub, kcal) => h("div", { class: "fd-row " + cls },
+    h("span", { class: "grow" }, h("span", {}, label), h("small", {}, sub)), h("span", { class: "fd-value" }, `${kcal} ${S.kcal}`));
+  const rows = [], { use, move, whole } = spentOn(currentDay());
+  if (whole && use) rows.push(line("fd-spent", S.spent, S.spentMove(round10(move)), round10(use)));
+  else if (round10(move)) rows.push(line("fd-spent", S.moved, day === null ? S.movedNow : whole ? S.movedNow.split(",")[0] : S.movedPart, round10(move)));
   const list = sessions.filter(s => s.status === "done" && watchOf(s).kcal && isSameDay(s.startedAt, currentDay())).sort((a, b) => a.startedAt - b.startedAt);
-  if (!list.length) return null;
   const minutes = Math.round(list.reduce((sum, s) => sum + (Number(s.durationMin) || 0), 0));
-  return group(h("div", { class: "fd-row fd-burned" },
-    h("span", { class: "grow" }, h("span", {}, S.burned(list.length)), h("small", {}, [...list.map(s => s.programName), minutes ? S.minutes(minutes) : ""].filter(Boolean).join(", "))),
-    h("span", { class: "fd-value" }, `${watchTotals(list).kcal} ${S.kcal}`)), { note: goals.aim ? S.burnedNote : null });
+  if (list.length) rows.push(line("fd-burned", S.burned(list.length), [...list.map(s => s.programName), minutes ? S.minutes(minutes) : ""].filter(Boolean).join(", "), watchTotals(list).kcal));
+  return rows.length ? group(rows, { note: goals.aim ? S.burnedNote : null }) : null;
 }
 
 const clock = t => new Date(t).toLocaleTimeString(getLang(), { hour: "2-digit", minute: "2-digit" });
@@ -146,10 +158,11 @@ function paintClosed() {
 /** Строка на сегодняшнем экране: цель, вписанную руками, можно сверить с записями, а прежнюю подсказку пора уточнить. */
 function planRow() {
   if (day !== null) return null;
-  const plan = knownUse(), news = planNews(plan, goals, Number(lsGetUser(owner, PLAN_SEEN)), Date.now());
+  const plan = planOf(goals, lastKg()), watch = plan.rough === "watch";
+  const news = plan.rough && !watch ? null : planNews(plan, goals, Number(lsGetUser(owner, watch ? WATCH_SEEN : PLAN_SEEN)), Date.now());
   if (!news) return null;
   return group(news === "first" ? row(S.planFirst, () => openGoals(), { sub: S.planFirstSub })
-    : row(S.planUpdate, () => openGoals({}), { sub: S.planUpdateSub, value: `${aimKcal(plan, goals.aim)} ${S.kcal}` }));
+    : row(S.planUpdate, () => openGoals({}), { sub: watch ? S.planWatchSub : S.planUpdateSub, value: `${aimKcal(plan, goals.aim)} ${S.kcal}` }));
 }
 
 function render() {
@@ -165,14 +178,14 @@ function render() {
     view.append(h("section", { class: "pg-card fd-connect" }, h("h3", {}, S.connectTitle),
       h("p", { class: "muted" }, access.admin ? S.connectAdmin : S.connectText), keyActions()));
   }
-  view.append(...[burnedRow(), planRow()].filter(Boolean), list.length || jobs.length ? group([...list.map(mealRow), ...jobs.map(jobRow)])
+  view.append(...[burnedRows(), planRow()].filter(Boolean), list.length || jobs.length ? group([...list.map(mealRow), ...jobs.map(jobRow)])
     : h("p", { class: "pg-empty" }, day === null ? S.emptyHint : S.empty));
 }
 
 /* ---------- Шапка ---------- */
 const weekBtn = iconBtn("week", "", () => {
   watchSessions();
-  openWeek(() => ({ meals, weights, goals }), t => showDay(t + 432e5), // полдень: добавленная там еда получит обычное время
+  openWeek(() => ({ meals, weights, goals, spentOn: t => { const d = spentOn(t); return d.whole ? d.use : 0; } }), t => showDay(t + 432e5), // полдень: добавленная там еда получит обычное время
     canCount() && planOf(goals, lastKg()).use ? () => advise(goals, lastKg(), factor => openGoals({ factor })) : null);
 });
 const gearBtn = iconBtn("gear", "", () => openMenu(), "fd-gear");
@@ -324,7 +337,7 @@ function storeCounted({ id, t, title, answer }) {
 const app = { day: currentDay, save: storeMeal, remove: deleteMeal, thumb: thumbImage, keepThumb };
 
 /* ---------- Цель ---------- */
-const PLAN_SEEN = "food:planSeen";
+const PLAN_SEEN = "food:planSeen", WATCH_SEEN = "food:watchSeen";
 const knownUse = () => energyUse({ meals, weights }, Date.now());
 const lastKg = () => weights.at(-1)?.weight || Number(state.settings.bodyweightKg) || 0;
 
@@ -341,7 +354,7 @@ function watchSessions() {
 
 /** Сколько человек тратит в день: по записям, а пока их мало — примерно (rough). */
 function planOf(who, kg) {
-  const now = Date.now(), known = knownUse(), rough = roughUse(who, kg, now, trainingUse(sessions, kg, now));
+  const now = Date.now(), known = knownUse(), rough = roughUse(who, kg, now, trainingUse(sessions, kg, now), watchDays);
   return known.use ? { ...known, rest: rough.rest } : rough;
 }
 
@@ -369,6 +382,7 @@ function openGoals(change = null) {
     if (kg && bodyKnown) { logBodyweight(kg); weights = state.bodyweightLog; }
   } });
   if (knownUse().use) lsSetUser(owner, PLAN_SEEN, String(Date.now()));
+  else if (planOf(goals, kg).rough === "watch") lsSetUser(owner, WATCH_SEEN, String(Date.now()));
 }
 
 /* ---------- Вес тела ---------- */
@@ -410,6 +424,7 @@ function watchDiary(jobsReady) {
     meals = docs.map(readMeal).filter(Boolean);
     const saved = docs.find(d => d.id === GOALS_ID);
     goals = readGoals(saved);
+    watchDays = readDays(docs.find(d => d.id === DAYS_ID));
     readBody(docs, fromCache);
     loaded = true;
     synced ||= !fromCache || !!saved;
@@ -417,7 +432,7 @@ function watchDiary(jobsReady) {
       pruned = true;
       jobsReady.then(() => prunePhotos(owner, new Set([...meals, ...pendingJobs()].map(m => m.id)))).catch(() => {});
     }
-    const data = JSON.stringify([meals, goals, weights]);
+    const data = JSON.stringify([meals, goals, weights, watchDays]);
     if (data !== drawn) { drawn = data; render(); }
   }, err => {
     console.error("food diary:", err);
@@ -457,7 +472,7 @@ export function stop() {
   diaryOff = sessionsOff = goalSheet = owner = day = null;
   stopJobs();
   thumbs.clear();
-  meals = []; weights = []; sessions = [];
+  meals = []; weights = []; sessions = []; watchDays = {};
   goals = readGoals();
   loaded = synced = bodyKnown = late = false;
   ringShown = 0;

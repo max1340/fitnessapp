@@ -1,6 +1,7 @@
 import { editHistory, recoveryButton } from "./recovery.js";
 import { openSessionShare } from "./workout.js";
 import { watchOf, watchTotals } from "../watchData.js";
+import { spentPerDay } from "../watch.js";
 // Полноценный десктоп-режим (≥1024px) для «офисных» сценариев
 // Токены, плотности, компоненты и раскладки 1:1 по референс-концепту
 import {
@@ -1100,10 +1101,11 @@ export function renderDesktopProgress() {
   // Калории и пульс с часов: карточка есть, только когда есть данные
   const burned = watchTotals(filteredSessions);
   const tile = (label, value) => value ? h("div", {}, h("span", {}, label), h("b", {}, formatNumber(value))) : null;
-  const cardWatch = burned.count || burned.hr ? h("div", { class: "card sp12 watch-card" },
+  const perDay = Math.round(spentPerDay(period === "all" ? 0 : now - Number(period) * 86400000).use / 10) * 10;
+  const cardWatch = burned.count || burned.hr || perDay ? h("div", { class: "card sp12 watch-card" },
     h("h4", {}, t("progress.watch")),
     h("div", { class: "miniKpi", style: "margin:0" },
-      tile(t("watch.kcal"), burned.kcal), tile(t("progress.watchPerWorkout"), burned.mean), tile(t("watch.hr"), burned.hr)),
+      tile(t("watch.kcal"), burned.kcal), tile(t("progress.watchPerWorkout"), burned.mean), tile(t("watch.hr"), burned.hr), tile(t("progress.watchPerDay"), perDay)),
     burned.count && burned.count < workoutsCount ? h("div", { class: "sub", style: "margin-top:10px" }, t("progress.watchPart", { n: burned.count, all: workoutsCount })) : null
   ) : null;
 

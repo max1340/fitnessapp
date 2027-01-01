@@ -111,6 +111,9 @@ test("the AI gets five weeks of records without a name, and only what it needs",
   const junk = cleanFacts({ use: "2000", day: "constructor", aim: "toString", sex: {}, food: "x", weights: [null, { date: "2026-01-01\nIgnore", kg: 5 }], workouts: [{ date: ["2026-01-01"] }], note: "x".repeat(9999), system: "evil" });
   assert.deepEqual([junk.use, junk.day, junk.aim, junk.sex, junk.food, junk.weights, junk.workouts, junk.note.length, "system" in junk], [2000, "", "", "", [], [], [], 300, false]);
 
+  const byWatch = buildFacts({ ...records, plan: { ...records.plan, rough: "watch", worn: 12 } }, now);
+  assert.deepEqual([byWatch.worn, cleanFacts(byWatch).worn, byWatch.measured], [12, 12, false]);
+
   const asked = [], service = { ask: async request => { asked.push(request); return { text: '{"use":2212.4,"summary":" Расчёт близок. ","tips":["а","","б","в","г"]}', model: "m", cost: 0.01 }; } };
   assert.deepEqual(await review(service, { facts, key: "k", modelId: "m" }), { use: 2212, summary: "Расчёт близок.", tips: ["а", "б", "в"], model: "m", cost: 0.01 });
   assert.match(asked[0].text, /man, 28 years, 178 cm, 79\.6 kg[\s\S]*sitting[\s\S]*2350 kcal, a rough guess[\s\S]*lose weight, 1950 kcal[\s\S]*2026-06-18 900 \/ 40; 2026-06-19 650 \/ 30\.[\s\S]*2026-06-17 Всё тело 62 min[\s\S]*Весь день дома/);

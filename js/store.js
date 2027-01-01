@@ -2,7 +2,7 @@ import { keepCopy, forgetCopies } from "./backups.js";
 import { forgetPhotos } from "./foodPhotos.js";
 import { convertWeight, fromKg, formatNum } from "./metrics.js";
 import { GOALS_ID, NUTRIENTS, readMeal } from "./food.js";
-import { watchOf } from "./watchData.js";
+import { DAYS_ID, readDays, watchOf } from "./watchData.js";
 ﻿// Хранилище состояния в памяти поверх Firebase Realtime Database + локального офлайн-кэша.
 // Аккаунт = пользователь Firebase Auth; все данные и локальные ключи привязаны к uid.
 import {
@@ -100,7 +100,8 @@ export const state = {
   sharedExercises: [],
   exercises: [], programs: [], sessions: [],
   bodyweightLog: [],
-  food: [], // записи и цель страницы «Еда» — только для резервных копий
+  food: [], // записи и цель страницы «Еда»: для резервных копий и расхода за день
+  watchDays: {}, // расход по дням с часов: js/watchData.js
   loaded: { exercises: false, programs: false, sessions: false, meta: false },
   settings: { ...DEFAULT_SETTINGS, ...readDevicePrefs() },
   sync: { fromCache: false, pending: false, error: null }
@@ -203,6 +204,7 @@ export function activateUserSession(user) {
   state.programs = [];
   state.sessions = [];
   state.food = [];
+  state.watchDays = {};
   state.sharedExercises = [];
   state.loaded = { exercises: false, programs: false, sessions: false, meta: false };
   state.settings = loadLocalSettings(user.uid);
@@ -226,6 +228,7 @@ export function clearSession() {
   state.programs = [];
   state.sessions = [];
   state.food = [];
+  state.watchDays = {};
   state.sharedExercises = [];
   state.bodyweightLog = [];
   state.loaded = { exercises: false, programs: false, sessions: false, meta: false };
@@ -370,6 +373,7 @@ export function init(onProgress) {
             if (name && state.user) state.user.displayName = name;
           }
           state.food = docs.filter(readFood);
+          state.watchDays = readDays(docs.find(d => d.id === DAYS_ID));
           const bw = docs.find(d => d.id === "bodyweight");
           if (bw) {
             state.bodyweightLog = toArray(bw.items).filter(x => x && x.weight > 0).sort((a, b) => a.t - b.t);
@@ -525,6 +529,18 @@ export async function addWatchData(original, watch) {
     state.sessions = state.sessions.map(s => s.id === original.id ? edited : s);
     emit();
   }
+  return true;
+}
+
+/** Дописывает расход по дням с часов. Хранится два месяца. → false: в базе уже другое, попробуем в следующий раз. */
+export async function addWatchDays(found) {
+  const owner = getSpaceUser(), known = state.watchDays, text = days => JSON.stringify(comparable(days));
+  const days = Object.fromEntries(Object.entries({ ...known, ...found }).sort(([a], [b]) => (a < b ? -1 : 1)).slice(-60));
+  if (!owner) return false;
+  if (text(days) === text(known)) return true;
+  if (!await guardedWrite(owner, "meta", DAYS_ID, { id: DAYS_ID, days }, current => text(readDays(current)) === text(known))) return false;
+  state.watchDays = days;
+  emit();
   return true;
 }
 

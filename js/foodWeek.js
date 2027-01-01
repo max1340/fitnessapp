@@ -9,7 +9,7 @@ import { foodStrings } from "./foodStrings.js";
 
 const PLOT = 132; // высота столбцов, px
 
-/** data() → { meals, weights, goals }; openDay(t) показывает день на главном экране; advise — разбор с ИИ, null — нечем. */
+/** data() → { meals, weights, goals, spentOn }; spentOn(t) — расход того дня по часам, 0 — неизвестен; openDay(t) показывает день на главном экране; advise — разбор с ИИ, null — нечем. */
 export function openWeek(data, openDay, advise) {
   const S = foodStrings(), lang = getLang();
   let start = weekStart(Date.now()), sessions = [];
@@ -31,10 +31,11 @@ export function openWeek(data, openDay, advise) {
   const fact = (label, value, note) => h("div", { class: "fd-fact" }, h("small", {}, label), h("strong", {}, value), note ? h("small", {}, note) : null);
 
   function paint() {
-    const { meals, weights, goals } = data(), week = weekStats({ meals, weights, sessions }, start, Date.now());
+    const { meals, weights, goals, spentOn } = data(), week = weekStats({ meals, weights, sessions }, start, Date.now());
     const next = iconBtn("chevronRight", S.nextWeek, () => { start = addDays(start, 7); paint(); });
     next.disabled = isSameDay(start, weekStart(Date.now()));
     const { weight } = week, change = weight?.change ?? null;
+    const spent = week.days.map(d => spentOn(d.t)).filter(Boolean);
     clear(box).append(
       h("div", { class: "fd-days" }, iconBtn("chevronLeft", S.prevWeek, () => { start = addDays(start, -7); paint(); }),
         h("h2", { "aria-live": "polite" }, `${date(start, { day: "numeric", month: "short" })} – ${date(addDays(start, 6), { day: "numeric", month: "short" })}`), next),
@@ -42,6 +43,7 @@ export function openWeek(data, openDay, advise) {
         goals.kcal ? h("small", { class: "fd-goal-key" }, S.goalLine(goals.kcal)) : null), chart(week.days, goals.kcal)),
       h("section", { class: "pg-card fd-facts" },
         fact(S.meanKcal, week.kcal === null ? "–" : `${week.kcal} ${S.kcal}`, goals.kcal ? S.goalNote(`${goals.kcal} ${S.kcal}`) : ""),
+        ...(spent.length ? [fact(S.meanSpent, `${Math.round(spent.reduce((a, b) => a + b, 0) / spent.length / 10) * 10} ${S.kcal}`, S.spentDays(spent.length))] : []),
         fact(S.meanProtein, week.p === null ? "–" : `${week.p} ${S.g}`, goals.p ? S.goalNote(`${fmtNum(goals.p)} ${S.g}`) : ""),
         fact(S.weightLabel, weight ? fmtWeight(weight.kg) : "–",
           change === null ? "" : Math.abs(change) < 0.05 ? S.weightSame : S.weightChange(`${change > 0 ? "+" : "−"}${fmtWeight(Math.abs(change))}`)),

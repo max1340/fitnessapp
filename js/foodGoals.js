@@ -42,7 +42,8 @@ export function openGoalSheet({ goals, planOf, kg, fresh, advise, save, onClose 
     changed();
   }) }, S.adviceGoal);
   const about = known ? null : h("details", { class: "fd-more", open: !start.use || start.rough === "middle" }, h("summary", {}, S.aboutTitle),
-    group([h("div", { class: "fd-row fd-day" }, h("span", { class: "grow" }, h("span", {}, S.day), h("small", {}, S.dayHint)), h("div", { class: "fd-seg", role: "group", "aria-label": S.day }, days)),
+    // Часы сами видят, как проходит день: спрашивать незачем.
+    group([start.rough === "watch" ? null : h("div", { class: "fd-row fd-day" },h("span", { class: "grow" }, h("span", {}, S.day), h("small", {}, S.dayHint)), h("div", { class: "fd-seg", role: "group", "aria-label": S.day }, days)),
       h("div", { class: "fd-row" }, h("span", { class: "grow" }, S.sex), h("div", { class: "fd-seg", role: "group", "aria-label": S.sex }, sexes)),
       height.el, age.el, weight?.el]));
 
@@ -75,7 +76,7 @@ export function openGoalSheet({ goals, planOf, kg, fresh, advise, save, onClose 
     result.classList.remove("fd-error");
     clear(result).append(...(next.kcal ? [h("strong", {}, String(next.kcal)), h("span", {}, S.kcalPerDay)] : [h("p", {}, missing())]),
       ...(next.kcal && change !== null ? [h("p", {}, S.forecast[aimOf(p, next.kcal)](fmtWeight(Math.abs(change))))] : []),
-      ...(p.use ? [h("p", { class: "fd-note" }, p.rough ? S.planRough[p.rough](p.use, p.training, p.watch) : S.planUse(p.use))] : []));
+      ...(p.use ? [h("p", { class: "fd-note" }, p.rough ? S.planRough[p.rough](p.use, p.training, p.watch, p.worn) : S.planUse(p.use))] : []));
   }
 
   const sh = pageSheet(h("form", { class: "stack fd-form", onsubmit: e => {

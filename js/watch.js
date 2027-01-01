@@ -1,8 +1,12 @@
 // Калории и пульс с часов. Часы передают записи своему приложению (Zepp), оно — в Health Connect, а оттуда их читает
 // APK с версии 1.6.0: объект FitnessHealth (HealthBridge.java). Приложение отдаёт записи как есть; к какой тренировке
-// они относятся, решает страница. Итог хранится в самой тренировке: watch: { kcal, hr, max }; читает его js/watchData.js.
-import { state, addWatchData } from "./store.js";
+// они относятся, решает страница. Итог хранится в самой тренировке: watch: { kcal, hr, max }, а расход за целые дни —
+// в документе meta/watchDays. Читает и то и другое js/watchData.js.
+import { state, addWatchData, addWatchDays } from "./store.js";
 import { lsGetUser, lsSetUser } from "./db.js";
+import { GOALS_ID, addDays } from "./food.js";
+import { readGoals, restUse } from "./foodPlan.js";
+import { averageDays, dayKey } from "./watchData.js";
 
 const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const AROUND = 2 * HOUR;  // часы могли включить раньше или выключить позже
@@ -53,6 +57,66 @@ export function measure(data, session) {
   return Object.keys(found).length ? found : null;
 }
 
+/* ---------- Целый день ---------- */
+const SHORT = 15 * MIN;
+
+/**
+ * Записи Health Connect → расход за время win (день или его начало): { a | t, m, h }, см. readDays. null — по ним не понять.
+ * Одни приложения пишут калории поминутно, другие одной записью за день, третьи только за тренировки: третьи дню не годятся.
+ */
+export function measureDay(data, win) {
+  const list = name => (Array.isArray(data?.[name]) ? data[name] : []);
+  const inside = name => list(name).filter(r => span(r) > 0 && overlap(r, win) > 0);
+  const pulse = new Map(); // приложение → часы дня, в которые есть пульс
+  for (const { app, points = [] } of list("heart"))
+    for (let i = 0; i + 1 < points.length; i += 2)
+      if (points[i] >= win.from && points[i] < win.to) pulse.set(app, (pulse.get(app) || new Set()).add(Math.floor((points[i] - win.from) / HOUR)));
+  const records = [...inside("active"), ...inside("total")];
+  const app = best([...pulse.keys()], a => pulse.get(a).size) ?? best(records, r => overlap(r, win))?.app;
+  const workouts = inside("sessions");
+
+  /** Часы дня, в которые есть такие записи. */
+  const hoursOf = rows => {
+    const hours = new Set();
+    for (const r of rows) for (let t = Math.max(r.from, win.from); t < Math.min(r.to, win.to); t += HOUR / 2) hours.add(Math.floor((t - win.from) / HOUR));
+    return hours;
+  };
+  const allDay = rows => rows.some(r => span(r) >= 3 * HOUR && overlap(r, win) >= span(win) / 2) ||
+    hoursOf(rows.filter(r => r.kcal > 0 && span(r) < 3 * HOUR && !workouts.some(w => overlap(r, w) >= span(r) / 2))).size >= 4;
+
+  /** Сумма по минутам. Длинная запись может включать короткие внутри неё: добавляем только то, чего в них нет. */
+  const sumOf = rows => {
+    const minutes = new Float64Array(Math.ceil(span(win) / MIN)), covered = new Uint8Array(minutes.length);
+    const each = (r, fn) => {
+      const from = Math.max(r.from, win.from), to = Math.min(r.to, win.to);
+      for (let i = Math.floor((from - win.from) / MIN); i < minutes.length && win.from + i * MIN < to; i++)
+        fn(i, Math.min(to, win.from + (i + 1) * MIN) - Math.max(from, win.from + i * MIN));
+    };
+    const put = (r, kcal) => each(r, (i, ms) => { minutes[i] += kcal * ms / span(r); covered[i] = 1; });
+    for (const r of rows.filter(r => span(r) <= SHORT)) put(r, r.kcal);
+    for (const r of rows.filter(r => span(r) > SHORT).sort((a, b) => span(a) - span(b))) {
+      let known = 0;
+      each(r, (i, ms) => { known += minutes[i] * ms / MIN; });
+      put(r, Math.max(0, r.kcal * overlap(r, win) / span(r) - known) * span(r) / overlap(r, win));
+    }
+    return { kcal: Math.round(minutes.reduce((sum, x) => sum + x, 0)), m: covered.reduce((sum, x) => sum + x, 0) };
+  };
+
+  for (const [name, key, most] of [["active", "a", 8000], ["total", "t", 14000]]) {
+    const rows = inside(name).filter(r => r.app === app);
+    if (!allDay(rows)) continue;
+    const { kcal, m } = sumOf(rows), h = (pulse.get(app) || hoursOf(rows)).size;
+    if (kcal > 0 && kcal <= most) return { [key]: kcal, m, h };
+  }
+  return null;
+}
+
+/** Средний расход за день по часам начиная с from: { count, use, move }. use — 0, если о человеке не знаем рост, возраст или вес. */
+export function spentPerDay(from) {
+  const now = Date.now(), kg = state.bodyweightLog.at(-1)?.weight || Number(state.settings.bodyweightKg) || 0;
+  return averageDays(state.watchDays, restUse(readGoals(state.food.find(d => d.id === GOALS_ID)), kg, now), now, from);
+}
+
 /* ---------- Связь с приложением ---------- */
 const call = (name, ...args) => { try { return window.FitnessHealth?.[name](...args); } catch (e) { console.warn("FitnessHealth:", e); return undefined; } };
 
@@ -79,7 +143,7 @@ export async function turnWatchOn() {
   const owner = state.user?.uid;
   if (!call("granted")) await answer(d => "granted" in d, () => call("ask"), 5 * MIN);
   if (!owner || state.user?.uid !== owner || !call("granted")) return false;
-  remember({ on: true, tried: [] });
+  remember({ on: true, tried: [], days: [] });
   syncWatch({ now: true });
   return true;
 }
@@ -88,7 +152,31 @@ export const turnWatchOff = () => remember({ on: false });
 let lastId = 0, running = false, lastSync = 0;
 const mark = s => `${s.id}:${s.startedAt}:${s.finishedAt}`; // исправили время — стоит поискать ещё раз
 
-/** Ищет данные для недавних тренировок. Вызывается при открытии приложения и возвращении в него. */
+/** Записи между from и to; null — приложение свернули, сменился аккаунт или Health Connect занят: попробуем в следующий раз. */
+async function read(owner, from, to) {
+  const id = ++lastId, data = await answer(d => d.id === id, () => call("read", id, from, to), 60000);
+  return data?.ok && state.user?.uid === owner && watchOn() ? data : null;
+}
+
+/** Расход по дням: сегодня и три прошлых дня каждый раз, более ранние один раз. */
+async function syncDays(owner) {
+  const today = new Date().setHours(0, 0, 0, 0), found = {}, settled = [];
+  for (let ago = 0; ago * DAY < HISTORY - DAY; ago++) {
+    const from = addDays(today, -ago), key = dayKey(from), old = ago * DAY > RECENT;
+    if (old && memory().days?.includes(key)) continue;
+    const win = { from, to: Math.min(addDays(from, 1), from + DAY, Date.now()) }; // больше суток приложение не отдаёт, а осенью день длиннее
+    if (win.to - win.from < HOUR) continue;
+    const data = await read(owner, win.from, win.to);
+    if (!data) break;
+    const day = measureDay(data, win);
+    if (day) found[key] = day;
+    if (old) settled.push(key);
+  }
+  if (state.user?.uid !== owner) return;
+  if (await addWatchDays(found) && settled.length) remember({ days: [...(memory().days || []), ...settled].slice(-60) });
+}
+
+/** Ищет данные для недавних тренировок и дней. Вызывается при открытии приложения и возвращении в него. */
 export async function syncWatch({ now = false } = {}) {
   const owner = state.user?.uid;
   if (running || !owner || document.hidden || navigator.onLine === false || !watchOn() || (!now && Date.now() - lastSync < MIN)) return;
@@ -100,15 +188,14 @@ export async function syncWatch({ now = false } = {}) {
     const wanted = state.sessions.filter(s => s.status === "done" && age(s) > 0 && age(s) < HISTORY && endOf(s) > s.startedAt && endOf(s) - s.startedAt <= LONGEST &&
       (age(s) < RECENT || (!s.watch && !tried.includes(mark(s))))).sort((a, b) => b.startedAt - a.startedAt);
     for (const s of wanted) {
-      const id = ++lastId;
-      const data = await answer(d => d.id === id, () => call("read", id, s.startedAt - AROUND, endOf(s) + AROUND), 60000);
-      if (state.user?.uid !== owner || !watchOn()) return;
-      if (!data?.ok) return; // приложение свернули или Health Connect занят: попробуем в следующий раз
+      const data = await read(owner, s.startedAt - AROUND, endOf(s) + AROUND);
+      if (!data) return;
       const found = measure(data, s);
       if (!found) {
         if (age(s) >= RECENT) remember({ tried: [...(memory().tried || []), mark(s)].slice(-100) });
       } else if (["kcal", "hr", "max"].some(k => k in found && found[k] !== s.watch?.[k])) await addWatchData(s, { ...s.watch, ...found });
     }
+    await syncDays(owner);
   } catch (e) {
     console.warn("watch:", e);
   } finally {

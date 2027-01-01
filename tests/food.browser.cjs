@@ -911,18 +911,20 @@ async function single(browser) {
 async function week(browser) {
   const monday = new Date(); monday.setHours(12, 0, 0, 0); monday.setDate(monday.getDate() - (monday.getDay() + 6) % 7 - 7);
   const at = i => new Date(monday).setDate(monday.getDate() + i), meta = root + `users/${me}/meta/`;
+  const dateOf = t => new Date(t).toLocaleDateString("sv");
   const meal = (i, kcal, p) => ({ id: "food-w" + i, t: at(i), title: "Обед", items: [{ name: "x", grams: 100, kcal, p, f: 1, c: 1 }] });
   const week = await open(browser, "week", { remote: {
     ...Object.fromEntries([[0, 1800, 100], [1, 2200, 120], [3, 2600, 80]].map(a => [meta + "food-w" + a[0], meal(...a)])),
-    [meta + "foodGoals"]: { id: "foodGoals", kcal: 2100, p: 110 },
+    [meta + "foodGoals"]: { id: "foodGoals", kcal: 2100, p: 110, sex: "m", height: 178, born: new Date().getFullYear() - 28, day: "sit" },
     [meta + "bodyweight"]: { id: "bodyweight", items: [{ t: at(-3), weight: 81 }, { t: at(2), weight: 80.2 }] },
+    [meta + "watchDays"]: { id: "watchDays", days: Object.fromEntries([[0, 700, 6], [1, 812, 20], [2, 612, 20], [3, 712, 20], [4, 712, 20], [5, 712, 20]].map(([i, a, h]) => [dateOf(at(i)), { a, m: 1440, h }])) },
     [root + `users/${me}/sessions/s1`]: { id: "s1", status: "done", startedAt: at(1), durationMin: 65, programName: "День 1", watch: { kcal: 412, hr: 120, max: 150 } },
     [root + `users/${me}/sessions/s2`]: { id: "s2", status: "done", startedAt: at(3), durationMin: 55 },
     [root + `users/${me}/sessions/s3`]: { id: "s3", status: "active", startedAt: at(3) } } });
   await week.button("Итоги недели").tap();
   await week.button("Предыдущая неделя").tap();
-  assert.deepEqual(await week.page.locator(".fd-fact strong").allTextContents(), ["2200 ккал", "100 г", "80,2 кг", "2"]);
-  assert.deepEqual(await week.page.locator(".fd-fact small:last-child").allTextContents(), ["цель 2100 ккал", "цель 110 г", "−0,8 кг за неделю", "2 ч, сожжено 412 ккал"]);
+  assert.deepEqual(await week.page.locator(".fd-fact strong").allTextContents(), ["2200 ккал", "2770 ккал", "100 г", "80,2 кг", "2"]);
+  assert.deepEqual(await week.page.locator(".fd-fact small:last-child").allTextContents(), ["цель 2100 ккал", "по часам за 5 дней", "цель 110 г", "−0,8 кг за неделю", "2 ч, сожжено 412 ккал"]);
   await week.shot("week");
   for (const width of [320, 1280]) { await week.page.setViewportSize({ width, height: 700 }); await week.noOverflow("week " + width); await week.shot("week-" + width); }
   await week.page.setViewportSize({ width: 390, height: 844 });
@@ -934,10 +936,20 @@ async function week(browser) {
   // Сожжённое видно рядом с едой, но норму не меняет.
   assert.equal((await week.page.locator(".fd-burned").innerText()).replace(/\s+/g, " ").trim(), "Сожжено на тренировке День 1, 1 ч 5 мин 412 ккал");
   assert.equal(await week.page.locator(".fd-kcal span").textContent(), "из 2100 ккал");
+  assert.equal((await week.page.locator(".fd-spent").innerText()).replace(/\s+/g, " ").trim(), "Расход за день из них 810 на движение и тренировки 2880 ккал");
   await week.shot("day-burned");
   await week.noOverflow("day with a workout");
   await week.button("Предыдущий день").tap();
   assert.equal(await week.page.locator(".fd-burned").count(), 0);
+  assert.equal((await week.page.locator(".fd-spent").innerText()).replace(/\s+/g, " ").trim(), "Движение за день часы были надеты не весь день 700 ккал");
+  // Расчёт цели идёт по часам, об обычном дне больше не спрашиваем.
+  await week.button("Настройки").tap();
+  await week.rowOf("Цель").tap();
+  await week.page.locator(".fd-plan").getByText("По данным часов вы тратите в среднем 2750 ккал в день").waitFor();
+  assert.equal(await week.page.locator(".fd-day").count(), 0);
+  await week.shot("goal-watch");
+  await week.closeSheet();
+  await week.sheetsClosed();
 
   // Ярлык PWA: одна большая кнопка. Ярлык APK: снимок уже сделан.
   await week.page.goto("https://fitness.invalid/food.html?shoot");

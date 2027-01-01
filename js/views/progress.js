@@ -5,6 +5,7 @@ import { renderBodyMap } from "../bodyMap.js";
 import { openExerciseHistory } from "./exercises.js";
 import { t, tMuscle } from "../i18n.js";
 import { watchOf, watchTotals } from "../watchData.js";
+import { spentPerDay } from "../watch.js";
 import {
   liSeries, movingAverage, changeOverWeeks, personalRecords, pickBaseline, canBeBaseline, byStart, formatNum,
   entryTopWeight, entryE1rm, entryVolume, sessionStats, fromKg, bodyweightToKg, bodyweightLimits, LI_WEIGHTS
@@ -134,13 +135,15 @@ function muscleSection(periodDays) {
 function watchSection(periodDays) {
   const cutoff = periodDays > 0 ? Date.now() - periodDays * 864e5 : 0;
   const list = doneSessions().filter(s => s.startedAt >= cutoff).sort(byStart), sum = watchTotals(list);
-  if (!sum.count && !sum.hr) return [];
-  const main = sum.count ? [fmtGroup(sum.kcal), h("em", {}, t("watch.kcal"))] : [String(sum.hr), h("em", {}, t("watch.hr"))];
+  const perDay = Math.round(spentPerDay(cutoff).use / 10) * 10;
+  if (!sum.count && !sum.hr && !perDay) return [];
+  const main = sum.count ? [fmtGroup(sum.kcal), h("em", {}, t("watch.kcal"))] : sum.hr ? [String(sum.hr), h("em", {}, t("watch.hr"))] : [fmtGroup(perDay), h("em", {}, t("progress.watchPerDay"))];
   const notes = [sum.count > 1 ? t("progress.watchMean", { n: fmtGroup(sum.mean) }) : "", sum.count && sum.hr ? t("progress.watchPulse", { n: sum.hr }) : ""].filter(Boolean).join(" · ");
   const points = list.filter(s => watchOf(s).kcal).map(s => ({ t: s.startedAt, y: watchOf(s).kcal, label: `${watchOf(s).kcal} ${t("watch.kcal")}` }));
   return [heading(t("progress.watch")), h("section", { class: "pg-card prog-watch" },
     h("div", { class: "pg-figure" }, h("strong", {}, main), notes ? h("small", {}, notes) : null,
-      sum.count && sum.count < list.length ? h("small", {}, t("progress.watchPart", { n: sum.count, all: list.length })) : null),
+      sum.count && sum.count < list.length ? h("small", {}, t("progress.watchPart", { n: sum.count, all: list.length })) : null,
+      perDay && (sum.count || sum.hr) ? h("small", {}, t("progress.watchDay", { n: fmtGroup(perDay) })) : null),
     points.length > 1 ? lineChart(points, { height: 140, fmt: v => formatNum(v, 0), label: t("progress.watchPerWorkout") }) : null)];
 }
 

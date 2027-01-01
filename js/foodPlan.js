@@ -2,7 +2,7 @@
 // Сначала примерно, по росту, возрасту, весу, обычному дню и тренировкам; потом на самом деле, по записям: если вес стоит,
 // съеденное равно расходу, если меняется, разница видна по килограммам.
 import { NUTRIENTS, addDays, totals } from "./food.js";
-import { watchOf } from "./watchData.js";
+import { averageDays, watchOf } from "./watchData.js";
 
 const DAY = 864e5, KCAL_IN_KG = 7700;
 const WINDOW = 35; // смотрим не дальше пяти недель: расход со временем меняется
@@ -18,6 +18,7 @@ const MIDDLE = 1.45; // человек ещё не сказал, как прох
 const LEAST = 1.1, MOST = 2.4; // меньше и больше не бывает даже у лежачих и у спортсменов
 const TRAINING = 4; // ккал на кг веса за час силовой, сверх обычных дел
 const USUAL = 45, LONGEST = 180; // мин: длительность неизвестна или тренировку забыли закончить
+const WATCH_DAYS = 5; // столько полных дней с часов нужно, чтобы взять их среднее: будни и выходные разные
 const STILL = 0.05; // кг в неделю: меньше — вес держится
 
 /** Доля веса тела в неделю. */
@@ -55,14 +56,24 @@ export function trainingUse(sessions, kg, now) {
   return { kcal: recent.reduce((sum, s) => sum + (watchOf(s).kcal || byTime(s)), 0) / days, watch: recent.some(s => watchOf(s).kcal) };
 }
 
+/** Расход в покое за сутки по формуле Миффлина — Сан-Жеора. Чего-то не хватает — 0. */
+export function restUse({ sex, height, born }, kg, now) {
+  if (!SEXES.includes(sex) || !isHeight(height) || !isAdult(born, now) || !(kg > 0)) return 0;
+  return 10 * kg + 6.25 * height - 5 * ageOf(born, now) + (sex === "m" ? 5 : -161);
+}
+
 /**
- * Примерный расход, пока записей мало: формула Миффлина — Сан-Жеора и то, как проходит день. Чего-то не хватает — {}.
- * workouts — итог trainingUse. rest — расход в покое, training — сколько из use уходит на тренировки, watch — есть ли в нём данные часов,
- * rough — на чём держится оценка: "ai" | "day" | "middle".
+ * Примерный расход, пока записей мало: расход в покое и то, как проходит день. Чего-то не хватает — {}.
+ * workouts — итог trainingUse, days — дни с часов (readDays): их среднее точнее и обычного дня, и оценки ИИ.
+ * rest — расход в покое, training — сколько из use уходит на тренировки, watch — есть ли в нём данные часов,
+ * rough — на чём держится оценка: "watch" | "ai" | "day" | "middle", worn — сколько дней с часов взято.
  */
-export function roughUse({ sex, height, born, day, factor }, kg, now, workouts = { kcal: 0, watch: false }) {
-  if (!SEXES.includes(sex) || !isHeight(height) || !isAdult(born, now) || !(kg > 0)) return {};
-  const rest = 10 * kg + 6.25 * height - 5 * ageOf(born, now) + (sex === "m" ? 5 : -161);
+export function roughUse(person, kg, now, workouts = { kcal: 0, watch: false }, watchDays = {}) {
+  const { day, factor } = person, rest = restUse(person, kg, now);
+  if (!rest) return {};
+  const worn = averageDays(watchDays, rest, now, addDays(now, -28));
+  if (worn.count >= WATCH_DAYS)
+    return { use: Math.max(LOWEST, round50(Math.min(Math.max(worn.use, rest * LEAST), rest * MOST))), kg, rest, training: 0, watch: true, rough: "watch", worn: worn.count };
   const training = factor || !DAYS[day] ? 0 : workouts.kcal;
   const use = Math.max(LOWEST, round50(Math.min(rest * (factor || DAYS[day] || MIDDLE) + training, rest * MOST)));
   return { use, kg, rest, training: Math.round(training / 10) * 10, watch: training > 0 && workouts.watch, rough: factor ? "ai" : DAYS[day] ? "day" : "middle" };
@@ -135,9 +146,11 @@ export function aimOf({ use }, kcal) {
   return Math.abs(change) < STILL ? "keep" : change < 0 ? "lose" : "gain";
 }
 
-/** Что предложить тому, у кого цель уже есть: "first" — сверить её с записями, "update" — прежняя подсказка устарела. seen — когда её открывали. */
+/** Что предложить тому, у кого цель уже есть: "first" — сверить её с записями, "update" — прежняя подсказка устарела. seen — когда её открывали.
+    Первый расчёт по часам предлагаем сразу, дальше не чаще чем раз в две недели. */
 export function planNews(plan, goals, seen, now) {
   if (!plan.use || !goals.kcal) return null;
   if (!goals.aim) return seen ? null : "first";
-  return Math.abs(aimKcal(plan, goals.aim) - goals.kcal) >= 100 && now - Math.max(goals.at || 0, seen || 0) > 14 * DAY ? "update" : null;
+  const fresh = plan.rough === "watch" && !seen;
+  return Math.abs(aimKcal(plan, goals.aim) - goals.kcal) >= 100 && (fresh || now - Math.max(goals.at || 0, seen || 0) > 14 * DAY) ? "update" : null;
 }

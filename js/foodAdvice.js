@@ -22,6 +22,7 @@ function lastAnswer() {
 /** plan — нынешний расчёт расхода, facts(note) — записи для ИИ, apply(factor) — пересчитать цель по его оценке. */
 export function openAdvice({ plan, facts, apply }) {
   const S = foodStrings(), box = h("div", { class: "stack fd-form" });
+  const guess = plan.rough && plan.rough !== "watch"; // измеренное записями или часами оценка ИИ не заменяет
   const button = (label, cls, onclick) => h("button", { class: "btn " + cls, type: "button", onclick }, label);
   const input = h("textarea", { rows: 3, maxlength: 300, autocomplete: "off", value: work?.note ?? lastAnswer()?.note ?? "", placeholder: S.advicePlaceholder, "aria-label": S.adviceLabel });
 
@@ -32,8 +33,8 @@ export function openAdvice({ plan, facts, apply }) {
   }
 
   function paintAnswer({ use, summary, tips, factor }) {
-    const differs = plan.rough && factor && Math.abs(use - plan.use) >= 50;
-    clear(box).append(h("div", { class: "fd-plan" }, ...(plan.rough && factor ? [h("strong", {}, String(use)), h("span", {}, S.usePerDay)] : []), h("p", {}, summary)),
+    const differs = guess && factor && Math.abs(use - plan.use) >= 50;
+    clear(box).append(h("div", { class: "fd-plan" }, ...(guess && factor ? [h("strong", {}, String(use)), h("span", {}, S.usePerDay)] : []), h("p", {}, summary)),
       ...(tips.length ? [group(tips.map(tip => h("p", { class: "fd-row" }, tip)), { title: S.adviceTips })] : []),
       ...(differs ? [button(S.adviceApply, "primary", () => { sh.close(); apply(factor); })] : []),
       button(S.adviceAgain, "fd-quiet", () => { paintAsk(); input.focus({ preventScroll: true }); }));
