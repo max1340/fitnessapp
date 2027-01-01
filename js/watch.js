@@ -59,10 +59,13 @@ export function measure(data, session) {
 
 /* ---------- Целый день ---------- */
 const SHORT = 15 * MIN;
+const ZEPP = "com.huami.watch.hmwatchmanager";
 
 /**
  * Записи Health Connect → расход за время win (день или его начало): { a | t, m, h }, см. readDays. null — по ним не понять.
  * Одни приложения пишут калории поминутно, другие одной записью за день, третьи только за тренировки: третьи дню не годятся.
+ * Zepp пишет в «общие калории» отдельные отрезки движения, и покоя в них нет, хотя по правилам Health Connect должен быть.
+ * В «активных» у него только тренировки, они же есть и среди отрезков.
  */
 export function measureDay(data, win) {
   const list = name => (Array.isArray(data?.[name]) ? data[name] : []);
@@ -102,6 +105,11 @@ export function measureDay(data, win) {
     return { kcal: Math.round(minutes.reduce((sum, x) => sum + x, 0)), m: covered.reduce((sum, x) => sum + x, 0) };
   };
 
+  const pieces = app === ZEPP ? inside("total").filter(r => r.app === app) : [];
+  if (pieces.length) {
+    const { kcal, m } = sumOf([...pieces, ...inside("active").filter(r => r.app === app && span(r) > SHORT)]);
+    if (m < 0.8 * span(win) / MIN && kcal > 0 && kcal <= 8000) return { a: kcal, m, h: (pulse.get(app) || hoursOf(pieces)).size };
+  }
   for (const [name, key, most] of [["active", "a", 8000], ["total", "t", 14000]]) {
     const rows = inside(name).filter(r => r.app === app);
     if (!allDay(rows)) continue;
@@ -143,7 +151,7 @@ export async function turnWatchOn() {
   const owner = state.user?.uid;
   if (!call("granted")) await answer(d => "granted" in d, () => call("ask"), 5 * MIN);
   if (!owner || state.user?.uid !== owner || !call("granted")) return false;
-  remember({ on: true, tried: [], days: [] });
+  remember({ on: true, tried: [], readDays: [] });
   syncWatch({ now: true });
   return true;
 }
@@ -163,7 +171,7 @@ async function syncDays(owner) {
   const today = new Date().setHours(0, 0, 0, 0), found = {}, settled = [];
   for (let ago = 0; ago * DAY < HISTORY - DAY; ago++) {
     const from = addDays(today, -ago), key = dayKey(from), old = ago * DAY > RECENT;
-    if (old && memory().days?.includes(key)) continue;
+    if (old && memory().readDays?.includes(key)) continue;
     const win = { from, to: Math.min(addDays(from, 1), from + DAY, Date.now()) }; // больше суток приложение не отдаёт, а осенью день длиннее
     if (win.to - win.from < HOUR) continue;
     const data = await read(owner, win.from, win.to);
@@ -173,7 +181,7 @@ async function syncDays(owner) {
     if (old) settled.push(key);
   }
   if (state.user?.uid !== owner) return;
-  if (await addWatchDays(found) && settled.length) remember({ days: [...(memory().days || []), ...settled].slice(-60) });
+  if (await addWatchDays(found) && settled.length) remember({ readDays: [...(memory().readDays || []), ...settled].slice(-60), days: undefined }); // days — список v98, те дни посчитаны неверно
 }
 
 /** Ищет данные для недавних тренировок и дней. Вызывается при открытии приложения и возвращении в него. */

@@ -337,7 +337,7 @@ function storeCounted({ id, t, title, answer }) {
 const app = { day: currentDay, save: storeMeal, remove: deleteMeal, thumb: thumbImage, keepThumb };
 
 /* ---------- Цель ---------- */
-const PLAN_SEEN = "food:planSeen", WATCH_SEEN = "food:watchSeen";
+const PLAN_SEEN = "food:planSeen", WATCH_SEEN = "food:watchPlanSeen";
 const knownUse = () => energyUse({ meals, weights }, Date.now());
 const lastKg = () => weights.at(-1)?.weight || Number(state.settings.bodyweightKg) || 0;
 

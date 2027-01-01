@@ -28,7 +28,7 @@ const progress = await import("../js/views/progress.js");
 const watchData = await import("../js/watchData.js"), { watchTotals } = watchData;
 const { computeRecap } = await import("../js/recap.js");
 
-const MIN = 60000, DAY = 1440 * MIN, ZEPP = "zepp", PHONE = "phone", PATH = "fitnessApp/users/tester1/sessions/";
+const MIN = 60000, DAY = 1440 * MIN, ZEPP = "com.huami.watch.hmwatchmanager", PHONE = "phone", PATH = "fitnessApp/users/tester1/sessions/";
 const tick = (ms = 10) => new Promise(r => setTimeout(r, ms));
 const until = async fits => { for (let i = 0; i < 100 && !fits(); i++) await tick(); assert.ok(fits()); };
 const workout = (id, ago, extra = {}) => {
@@ -180,6 +180,22 @@ test("a day: minute, hourly and daily records give the same movement, whatever t
   assert.deepEqual(watch.measureDay({ total: [row(0, 24, 2400)], heart: [worn(18)] }, win), { t: 2400, m: 1440, h: 18 });
 });
 
+test("a day: Zepp writes pieces of movement without rest as total calories", () => {
+  // Записи настоящего дня: Zepp показал тренировку 393 ккал, а один отрезок в 46 минут — 19 ккал, втрое меньше покоя.
+  const at = text => { const [h, m] = text.split(":").map(Number); return win.from + h * HOUR + m * MIN; };
+  const piece = ([from, to, kcal]) => ({ app: ZEPP, from: at(from), to: at(to), kcal });
+  const total = [["17:19", "18:05", 19], ["17:10", "17:18", 27], ["16:45", "16:51", 20], ["16:38", "16:44", 7], ["16:29", "16:37", 26], ["16:02", "16:24", 34],
+    ["15:53", "15:57", 11], ["15:34", "15:44", 13], ["15:29", "15:33", 13], ["14:47", "15:28", 53], ["11:07", "11:15", 27], ["10:26", "10:35", 6], ["10:20", "10:25", 18],
+    ["09:08", "10:15", 393], ["09:00", "09:05", 7], ["08:55", "08:59", 16], ["08:06", "08:12", 6], ["07:59", "08:09", 7]].map(piece);
+  const active = [piece(["09:08", "10:15", 393])], sessions = [piece(["09:08", "10:15", 0])];
+  const day = watch.measureDay({ sessions, active, total, heart: [worn(20)] }, win);
+  assert.deepEqual([day.a, day.t, day.h], [703, undefined, 20]);
+  assert.deepEqual(watchData.dayUse(day, 1714), { use: 2686, move: 703 });
+  assert.equal(watch.measureDay({ total: [piece(["12:00", "12:20", 60])], heart: [worn(20)] }, win).a, 60, "a lazy day counts too");
+  // Тренировка, которую отрезки покрывают не целиком, дописывается из активных калорий и не складывается дважды.
+  assert.equal(watch.measureDay({ active, total: [piece(["09:08", "09:18", 60]), piece(["12:00", "12:20", 60])], heart: [worn(20)] }, win).a, 453);
+});
+
 test("a day: workouts alone, another app or nothing are not a whole day", () => {
   assert.equal(watch.measureDay({ sessions: [row(18, 1, 0)], active: [row(18, 1, 400)], heart: [worn(20)] }, win), null);
   assert.equal(watch.measureDay({ active: Array.from({ length: 10 }, (_, i) => row(8 + i, 1, 60, PHONE)), heart: [worn(20)] }, win), null);
@@ -220,6 +236,14 @@ test("days are saved, recent ones are read again, old ones once; the average ski
   const count = writes.length;
   await watch.syncWatch({ now: true });
   assert.equal(writes.length, count, "the same days are not written again");
+
+  // v98 посчитала дни Zepp неверно: её список прочитанных дней не действует, всё читается заново.
+  const key = Object.keys(localStorage).find(k => /watch$/.test(k) && localStorage.getItem(k).includes("readDays"));
+  const { readDays, ...was } = JSON.parse(localStorage.getItem(key));
+  localStorage.setItem(key, JSON.stringify({ ...was, days: readDays }));
+  dayReads = [];
+  await watch.syncWatch({ now: true });
+  assert.ok(dayReads.length >= 28, dayReads.length + " days");
   store.state.food = []; store.state.bodyweightLog = [];
 });
 
